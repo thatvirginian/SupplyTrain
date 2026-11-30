@@ -174,6 +174,41 @@
 .loc-days-table td.loc-days-name { color: var(--text-muted); }
 .loc-days-table tr.loc-days-assigned td.loc-days-name { color: inherit; font-weight: 600; }
 
+.loc-days-table .loc-days-repeat { text-align: left; padding: 0.3rem 0.4rem; }
+.loc-days-table .loc-days-repeat select {
+  font:          inherit;
+  font-size:     0.75rem;
+  max-width:     110px;
+  padding:       0.15rem 0.2rem;
+  border:        1px solid var(--border);
+  border-radius: var(--radius-sm, 4px);
+  background:    var(--bg-card, #fff);
+  color:         var(--text-primary);
+}
+.loc-days-table td.loc-days-start {
+  text-align:  left;
+  font-size:   0.75rem;
+  line-height: 1.5;
+}
+.loc-days-start label { display: inline-flex; align-items: center; gap: 0.35rem; color: var(--text-muted); }
+.loc-days-start input[type="date"] {
+  font:          inherit;
+  font-size:     0.75rem;
+  padding:       0.1rem 0.25rem;
+  border:        1px solid var(--border);
+  border-radius: var(--radius-sm, 4px);
+  color:         var(--text-primary);
+}
+.loc-days-next { display: block; color: var(--text-muted); font-size: 0.7rem; }
+.loc-days-remove {
+  margin-left: 0.4rem;
+  background:  none;
+  border:      none;
+  color:       var(--text-muted);
+  cursor:      pointer;
+  font-size:   0.8rem;
+}
+
 .loc-days-table input[type="checkbox"] {
   width:  16px;
   height: 16px;

@@ -14,6 +14,7 @@
 #   POST    /api/sheet-templates/<int:template_id>/locations                assign_template_location
 #   DELETE  /api/sheet-templates/<int:template_id>/locations/<location_id>  unassign_template_location
 #   PUT     /api/sheet-templates/<int:template_id>/locations/<location_id>  set_template_location_days
+#           weekly on checked days {days}, or every 14 / 28 days {repeat_every, start_date}
 #   POST    /api/sheet-sections                                             create_sheet_section
 #   PUT     /api/sheet-sections/<int:section_id>                            update_sheet_section
 #   DELETE  /api/sheet-sections/<int:section_id>                            delete_sheet_section
@@ -32,9 +33,42 @@ from core.auth import (
 )
 from core.database import get_engine
 from core.units import has_base_conversion
-from datetime import date
+from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
+import os
 
 ALL_DAYS = [0, 1, 2, 3, 4, 5, 6]   # 0 = Sunday ... 6 = Saturday (same as product_par_levels.day_of_week)
+REPEATS  = (14, 28)                # every 14 days (bi-weekly), every 28 days (monthly)
+
+# Is the template on for :count_date at this store? Weekly: the weekday is checked.
+# Repeating: count_date is start_date or a multiple of repeat_every days after it.
+ON_DATE_SQL = """(
+    CAST(:count_date AS date) IS NULL
+    OR (stl.repeat_every IS NULL AND CAST(:dow AS smallint) = ANY(stl.days))
+    OR (stl.repeat_every IS NOT NULL
+        AND CAST(:count_date AS date) >= stl.start_date
+        AND (CAST(:count_date AS date) - stl.start_date) % stl.repeat_every = 0)
+)"""
+
+
+def _next_dates(start, every, n=4, today=None):
+    """The next n count dates (today or later) of a repeating assignment, as ISO strings."""
+    if not start or not every:
+        return []
+    start = start if isinstance(start, date) else date.fromisoformat(str(start)[:10])
+    today = today or datetime.now(ZoneInfo(os.environ.get('STORE_TIMEZONE', 'America/New_York'))).date()
+    first = start if start >= today else start + timedelta(days=-(-(today - start).days // every) * every)
+    return [(first + timedelta(days=every * i)).isoformat() for i in range(n)]
+
+
+def _location_out(row):
+    """A sheet_template_locations row for the API: days as a list, repeat and next dates."""
+    d = dict(row)
+    d['days'] = _days_list(d.get('days'))
+    if d.get('start_date') is not None:
+        d['start_date'] = str(d['start_date'])[:10]
+    d['next_dates'] = _next_dates(d.get('start_date'), d.get('repeat_every'))
+    return d
 
 
 def _weekday_of(count_date):
@@ -67,13 +101,15 @@ def list_sheet_templates():
     List sheet templates.
     Admin sees all. Staff sees only templates assigned to their location.
     With ?count_date=YYYY-MM-DD (and a location), only the templates the store
-    counts on that weekday (sheet_template_locations.days).
+    counts on that date: weekly on a checked weekday (sheet_template_locations.days),
+    or every 14 / 28 days from start_date (repeat_every).
     """
     roles        = g.user.get('roles', [])
     is_admin     = 'admin' in roles
     location_id  = request.args.get('location_id')
     show_inactive = request.args.get('show_inactive', 'false').lower() == 'true'
     dow           = _weekday_of(request.args.get('count_date'))
+    count_date    = request.args.get('count_date')[:10] if dow is not None else None
     active_filter = '' if (is_admin and show_inactive) else 'WHERE st.active = TRUE'
 
     with get_engine().connect() as conn:
@@ -100,22 +136,22 @@ def list_sheet_templates():
                 SELECT
                     st.id, st.name, st.notes, st.active,
                     st.created_by, st.created_at,
-                    stl.days,
+                    stl.days, stl.repeat_every, stl.start_date,
                     COUNT(DISTINCT ss.id) AS section_count
                 FROM sheet_templates st
                 JOIN sheet_template_locations stl ON stl.template_id = st.id
                 LEFT JOIN sheet_sections ss        ON ss.template_id  = st.id
                 WHERE st.active = TRUE
                 AND stl.location_id = :location_id
-                AND (CAST(:dow AS smallint) IS NULL OR CAST(:dow AS smallint) = ANY(stl.days))
-                GROUP BY st.id, stl.days
+                AND """ + ON_DATE_SQL + """
+                GROUP BY st.id, stl.days, stl.repeat_every, stl.start_date
                 ORDER BY st.name
-            """), {'location_id': location_id, 'dow': dow}).mappings().all()
+            """), {'location_id': location_id, 'dow': dow, 'count_date': count_date}).mappings().all()
 
     result = [dict(r) for r in rows]
-    for r in result:
+    for i, r in enumerate(result):
         if 'days' in r:
-            r['days'] = _days_list(r['days'])
+            result[i] = _location_out(r)
     return jsonify(result)
 
 
@@ -228,7 +264,7 @@ def get_sheet_template(template_id):
 
         # Assigned locations
         locations = conn.execute(text("""
-            SELECT stl.location_id, l.location_name, stl.days
+            SELECT stl.location_id, l.location_name, stl.days, stl.repeat_every, stl.start_date
             FROM sheet_template_locations stl
             JOIN locations l ON l.store_guid::text = stl.location_id
             WHERE stl.template_id = :id
@@ -262,7 +298,7 @@ def get_sheet_template(template_id):
 
     result = dict(template)
     result['sections']  = [dict(s) for s in sections]
-    result['locations'] = [{**dict(l), 'days': _days_list(l['days'])} for l in locations]
+    result['locations'] = [_location_out(l) for l in locations]
 
     # Merge count units into section items
     for section in result['sections']:
@@ -353,8 +389,8 @@ def duplicate_sheet_template(template_id):
 
             # Copy location assignments
             conn.execute(text("""
-                INSERT INTO sheet_template_locations (template_id, location_id, days)
-                SELECT :new_id, location_id, days FROM sheet_template_locations
+                INSERT INTO sheet_template_locations (template_id, location_id, days, repeat_every, start_date)
+                SELECT :new_id, location_id, days, repeat_every, start_date FROM sheet_template_locations
                 WHERE template_id = :old_id
             """), {'new_id': new_tmpl, 'old_id': template_id})
 
@@ -460,19 +496,38 @@ def unassign_template_location(template_id, location_id):
 @admin_required
 def set_template_location_days(template_id, location_id):
     """
-    Set the days a store counts this template: {"days": [0..6]} (0 = Sunday).
-    Any day checked = assigned on those days. No days = not assigned (row removed).
+    How often a store counts this template. Either:
+      {"days": [0..6]}                                weekly on these weekdays (0 = Sunday);
+                                                      no days = not assigned (row removed)
+      {"repeat_every": 14 | 28, "start_date": "YYYY-MM-DD"}
+                                                      every 14 / 28 days from start_date
     """
     data = request.get_json(force=True) or {}
-    days = data.get('days')
-    if not isinstance(days, list):
-        return jsonify({'error': 'days must be a list of weekdays (0 = Sunday ... 6 = Saturday)'}), 400
-    try:
-        days = sorted({int(d) for d in days})
-    except (TypeError, ValueError):
-        return jsonify({'error': 'days must be whole numbers 0-6'}), 400
-    if any(d not in ALL_DAYS for d in days):
-        return jsonify({'error': 'days must be whole numbers 0-6 (0 = Sunday)'}), 400
+    repeat = data.get('repeat_every')
+    start = None
+    if repeat not in (None, ''):
+        try:
+            repeat = int(repeat)
+        except (TypeError, ValueError):
+            repeat = None
+        if repeat not in REPEATS:
+            return jsonify({'error': 'repeat_every must be 14 or 28'}), 400
+        try:
+            start = date.fromisoformat(str(data.get('start_date') or '')[:10])
+        except ValueError:
+            return jsonify({'error': 'Pick a starting date'}), 400
+        days = [(start.weekday() + 1) % 7]
+    else:
+        repeat = None
+        days = data.get('days')
+        if not isinstance(days, list):
+            return jsonify({'error': 'days must be a list of weekdays (0 = Sunday ... 6 = Saturday)'}), 400
+        try:
+            days = sorted({int(d) for d in days})
+        except (TypeError, ValueError):
+            return jsonify({'error': 'days must be whole numbers 0-6'}), 400
+        if any(d not in ALL_DAYS for d in days):
+            return jsonify({'error': 'days must be whole numbers 0-6 (0 = Sunday)'}), 400
 
     try:
         with get_engine().begin() as conn:
@@ -492,12 +547,16 @@ def set_template_location_days(template_id, location_id):
                 if not known:
                     return jsonify({'error': 'Unknown location'}), 400
                 conn.execute(text("""
-                    INSERT INTO sheet_template_locations (template_id, location_id, days)
-                    VALUES (:template_id, :location_id, CAST(:days AS smallint[]))
-                    ON CONFLICT (template_id, location_id) DO UPDATE SET days = EXCLUDED.days
+                    INSERT INTO sheet_template_locations (template_id, location_id, days, repeat_every, start_date)
+                    VALUES (:template_id, :location_id, CAST(:days AS smallint[]), :repeat, :start)
+                    ON CONFLICT (template_id, location_id) DO UPDATE SET
+                        days = EXCLUDED.days, repeat_every = EXCLUDED.repeat_every,
+                        start_date = EXCLUDED.start_date
                 """), {'template_id': template_id, 'location_id': location_id,
-                       'days': '{' + ','.join(str(d) for d in days) + '}'})
-        return jsonify({'location_id': location_id, 'days': days, 'assigned': bool(days)})
+                       'days': '{' + ','.join(str(d) for d in days) + '}',
+                       'repeat': repeat, 'start': start.isoformat() if start else None})
+        return jsonify(_location_out({'location_id': location_id, 'days': days, 'repeat_every': repeat,
+                                      'start_date': start}) | {'assigned': bool(days)})
     except Exception as e:
         logger.error(f'set_template_location_days: {e}')
         return jsonify({'error': str(e)}), 500

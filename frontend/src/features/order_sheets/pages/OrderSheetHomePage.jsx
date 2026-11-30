@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { formatDate, formatDateShort, todayLocal, parseLocalDate } from '../../../core/utils/dateUtils.js'
+import { formatDate, formatDateShort, todayLocal } from '../../../core/utils/dateUtils.js'
 import axios from 'axios'
 import { useAuth } from '../../../core/auth/AuthContext.js'
 import '../../../core/styles/shared-ui.css'
@@ -49,7 +49,7 @@ export default function OrderSheetHomePage() {
       return
     }
     try {
-      // Only the sheets this store counts on the count date's weekday
+      // Only the sheets this store counts on the count date (weekday, or every 14 / 28 days)
       const params = { count_date: countDate }
       if (locationId) params.location_id = locationId
       const res = await axios.get('/api/sheet-templates', { params })
@@ -143,9 +143,7 @@ export default function OrderSheetHomePage() {
         </div>
       ) : templates.length === 0 ? (
         <div className="card" style={{ padding: '2rem', textAlign: 'center', color: 'var(--text-muted)' }}>
-          No count sheets scheduled for {countDate
-            ? parseLocalDate(countDate).toLocaleDateString('en-US', { weekday: 'long' })
-            : 'this day'} at this location.
+          No count sheets scheduled for {countDate ? formatDate(countDate) : 'this day'} at this location.
         </div>
       ) : (
         <div className="inv-template-list">

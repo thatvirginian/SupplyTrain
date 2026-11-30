@@ -362,41 +362,63 @@ export default function OrderTemplateDetailPage() {
     } catch (e) { console.error('Failed to remove count unit', e) }
   }
 
-  // ── Location assignment (by count day) ─────────────────────────────────────
-  // Each store has a row of day checkboxes. Any day checked = assigned on those
-  // days; unchecking the last day unassigns the store. Saves on every click.
+  // ── Location assignment ────────────────────────────────────────────────────
+  // Each store is either Weekly (a row of day checkboxes: any day checked =
+  // assigned on those days, unchecking the last day unassigns the store) or
+  // repeats Every 14 / Every 28 days from a starting date. Saves on every change.
   const [savingDays, setSavingDays] = useState(() => new Set())   // stores with a save in flight
   const [daysError,  setDaysError]  = useState(null)
+  const [draftRepeat, setDraftRepeat] = useState({})              // store -> '14' | '28' while no start date is picked yet
 
-  const handleToggleDay = async (loc, day) => {
-    const current = (template.locations || []).find(l => l.location_id === loc.store_guid)
-    const before  = current?.days || []
-    const days    = before.includes(day)
-      ? before.filter(d => d !== day)
-      : [...before, day].sort((a, b) => a - b)
-
-    // Show the change right away; put it back if the save fails
-    const applyDays = (newDays) => setTemplate(prev => {
+  const saveSchedule = async (loc, body, optimistic) => {
+    const before = (template.locations || []).find(l => l.location_id === loc.store_guid) || null
+    const put = (row) => setTemplate(prev => {
       const others = (prev.locations || []).filter(l => l.location_id !== loc.store_guid)
-      const next   = newDays.length
-        ? [...others, { location_id: loc.store_guid, location_name: loc.location_name, days: newDays }]
-        : others
+      const next   = row ? [...others, { location_name: loc.location_name, ...row, location_id: loc.store_guid }] : others
       next.sort((a, b) => (a.location_name || '').localeCompare(b.location_name || ''))
       return { ...prev, locations: next }
     })
-
-    applyDays(days)
+    if (optimistic !== undefined) put(optimistic)
     setSavingDays(prev => new Set(prev).add(loc.store_guid))
     setDaysError(null)
     try {
-      await axios.put(`/api/sheet-templates/${id}/locations/${loc.store_guid}`, { days })
+      const res = await axios.put(`/api/sheet-templates/${id}/locations/${loc.store_guid}`, body)
+      put(res.data.assigned ? res.data : null)
+      setDraftRepeat(prev => { const n = { ...prev }; delete n[loc.store_guid]; return n })
     } catch (e) {
-      console.error('Failed to save days', e)
-      applyDays(before)
+      console.error('Failed to save the schedule', e)
+      put(before)
       setDaysError(`Couldn't save ${loc.location_name}: ${e.response?.data?.error || 'try again'}`)
     } finally {
       setSavingDays(prev => { const next = new Set(prev); next.delete(loc.store_guid); return next })
     }
+  }
+
+  const handleToggleDay = (loc, day) => {
+    const current = (template.locations || []).find(l => l.location_id === loc.store_guid)
+    const before  = current?.repeat_every ? [] : (current?.days || [])
+    const days    = before.includes(day)
+      ? before.filter(d => d !== day)
+      : [...before, day].sort((a, b) => a - b)
+    saveSchedule(loc, { days }, days.length ? { ...(current || {}), days, repeat_every: null, start_date: null, next_dates: [] } : null)
+  }
+
+  // Weekly / Every 14 days / Every 28 days
+  const handleRepeat = (loc, value) => {
+    const current = (template.locations || []).find(l => l.location_id === loc.store_guid)
+    if (value === 'weekly') {
+      setDraftRepeat(prev => { const n = { ...prev }; delete n[loc.store_guid]; return n })
+      // Coming from a repeat: keep the same weekday, every week
+      if (current?.repeat_every) saveSchedule(loc, { days: current.days || [] })
+      return
+    }
+    if (current?.start_date) saveSchedule(loc, { repeat_every: Number(value), start_date: current.start_date })
+    else setDraftRepeat(prev => ({ ...prev, [loc.store_guid]: value }))   // wait for a starting date
+  }
+
+  const handleStartDate = (loc, repeat, value) => {
+    if (!value) return
+    saveSchedule(loc, { repeat_every: Number(repeat), start_date: value })
   }
 
   const toggleCollapse = (sectionId) => {
@@ -412,7 +434,8 @@ export default function OrderTemplateDetailPage() {
   if (error)    return <div className="page"><div className="alert alert-error">{error}</div></div>
   if (!template) return null
 
-  const daysByLocation = Object.fromEntries((template.locations || []).map(l => [l.location_id, l.days || []]))
+  const scheduleByLocation = Object.fromEntries((template.locations || []).map(l => [l.location_id, l]))
+  const shortDate = (iso) => { const [, m, d] = iso.split('-'); return `${Number(m)}/${Number(d)}` }
 
   return (
     <div className="page">
@@ -702,33 +725,70 @@ export default function OrderTemplateDetailPage() {
                 <h2 className="card-title">Locations</h2>
                 <button className="btn btn-ghost btn-sm" onClick={() => setShowLocations(false)}>✕</button>
               </div>
-              <p className="loc-days-hint">Check the days each store counts this sheet.</p>
+              <p className="loc-days-hint">
+                Weekly: check the days each store counts this sheet. Every 14 or 28 days: pick the first
+                count date; the sheet then shows on that date and every 14 / 28 days after it.
+              </p>
               {daysError && <div className="alert alert-error loc-days-error">{daysError}</div>}
               <table className="loc-days-table">
                 <thead>
                   <tr>
                     <th className="loc-days-name">Store</th>
+                    <th className="loc-days-repeat">Repeats</th>
                     {DAY_LABELS.map(d => <th key={d.day} title={d.full}>{d.short}</th>)}
                   </tr>
                 </thead>
                 <tbody>
                   {locations.map(loc => {
-                    const days     = daysByLocation[loc.store_guid] || []
-                    const assigned = days.length > 0
+                    const sched    = scheduleByLocation[loc.store_guid]
+                    const days     = sched?.days || []
+                    const assigned = !!sched
+                    const saving   = savingDays.has(loc.store_guid)
+                    const repeat   = draftRepeat[loc.store_guid] || (sched?.repeat_every ? String(sched.repeat_every) : 'weekly')
                     return (
                       <tr key={loc.store_guid} className={assigned ? 'loc-days-assigned' : ''}>
                         <td className="loc-days-name">{loc.location_name}</td>
-                        {DAY_LABELS.map(d => (
+                        <td className="loc-days-repeat">
+                          <select value={repeat} disabled={saving}
+                            aria-label={`${loc.location_name} repeats`}
+                            onChange={e => handleRepeat(loc, e.target.value)}>
+                            <option value="weekly">Weekly</option>
+                            <option value="14">Every 14 days</option>
+                            <option value="28">Every 28 days</option>
+                          </select>
+                        </td>
+                        {repeat === 'weekly' ? DAY_LABELS.map(d => (
                           <td key={d.day}>
                             <input
                               type="checkbox"
                               aria-label={`${loc.location_name} ${d.full}`}
-                              checked={days.includes(d.day)}
-                              disabled={savingDays.has(loc.store_guid)}
+                              checked={!sched?.repeat_every && days.includes(d.day)}
+                              disabled={saving}
                               onChange={() => handleToggleDay(loc, d.day)}
                             />
                           </td>
-                        ))}
+                        )) : (
+                          <td colSpan={DAY_LABELS.length} className="loc-days-start">
+                            <label>
+                              Starting
+                              <input type="date" value={sched?.repeat_every ? (sched.start_date || '') : ''}
+                                disabled={saving}
+                                onChange={e => handleStartDate(loc, repeat, e.target.value)} />
+                            </label>
+                            {sched?.repeat_every && sched.next_dates?.length > 0 ? (
+                              <span className="loc-days-next" title="The next count dates">
+                                next {sched.next_dates.slice(0, 3).map(shortDate).join(', ')}
+                              </span>
+                            ) : (
+                              <span className="loc-days-next">pick the first count date</span>
+                            )}
+                            {sched?.repeat_every && (
+                              <button type="button" className="loc-days-remove" disabled={saving}
+                                title="Not assigned to this store"
+                                onClick={() => saveSchedule(loc, { days: [] }, null)}>✕</button>
+                            )}
+                          </td>
+                        )}
                       </tr>
                     )
                   })}
