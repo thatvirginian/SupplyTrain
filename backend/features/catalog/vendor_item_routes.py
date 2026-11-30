@@ -62,6 +62,10 @@ def list_vendor_items():
         linked     — true = linked to product, false = unlinked
         has_code   — true = has vendor code, false = no vendor code
         search     — name or vendor code search
+        status     — default: active items plus every unlinked item (an unlinked
+                     item can't be active yet, and must stay findable so it can be
+                     linked); 'inactive' = linked but not the product's active one;
+                     'all' = everything
         page       — page number (default: 1)
         per_page   — results per page (default: 50)
     """
@@ -71,9 +75,15 @@ def list_vendor_items():
     search    = request.args.get('search', '').strip()
     page      = request.args.get('page', 1, type=int)
     per_page  = request.args.get('per_page', 50, type=int)
+    status    = request.args.get('status', '')
     offset    = (page - 1) * per_page
 
-    filters = ['vi.active = TRUE']
+    if status == 'all':
+        filters = ['TRUE']
+    elif status == 'inactive':
+        filters = ['vi.active = FALSE', 'vi.product_id IS NOT NULL']
+    else:
+        filters = ['(vi.active = TRUE OR vi.product_id IS NULL)']
     params  = {'limit': per_page, 'offset': offset}
 
     if vendor_id:
@@ -98,7 +108,7 @@ def list_vendor_items():
 
     with get_engine().connect() as conn:
         total = conn.execute(text(f"""
-            SELECT COUNT(*) FROM vendor_items vi WHERE {where}
+            SELECT COUNT(*) FROM vendor_items vi JOIN vendors v ON vi.vendor_id = v.id WHERE {where}
         """), params).scalar()
 
         rows = conn.execute(text(f"""
@@ -243,7 +253,10 @@ def activate_vendor_item(item_id):
 @bp.route('/vendor-items/<int:item_id>', methods=['PUT'])
 @admin_required
 def update_vendor_item(item_id):
-    """Update a vendor item — link to product, update pricing, retire."""
+    """
+    Update a vendor item — link to product, update pricing, retire.
+    Linking it to a product with no active vendor item makes it active.
+    """
     data = request.get_json(force=True)
 
     def _int_or_none(val):
@@ -263,6 +276,20 @@ def update_vendor_item(item_id):
 
     try:
         with get_engine().begin() as conn:
+            # Linking to a product that has no active vendor item makes this one
+            # active, the same as creating it with that product.
+            new_product = _int_or_none(data.get('product_id'))
+            activate = None
+            if new_product and data.get('active') is None:
+                cur = conn.execute(text("""
+                    SELECT product_id, active FROM vendor_items WHERE id = :id
+                """), {'id': item_id}).fetchone()
+                other = conn.execute(text("""
+                    SELECT 1 FROM vendor_items
+                    WHERE product_id = :pid AND active = TRUE AND id <> :id LIMIT 1
+                """), {'pid': new_product, 'id': item_id}).fetchone()
+                if cur and not cur.active and not other:
+                    activate = True
             conn.execute(text("""
                 UPDATE vendor_items SET
                     product_id     = :product_id,
@@ -284,7 +311,7 @@ def update_vendor_item(item_id):
                 'order_unit_id': _int_or_none(data.get('order_unit_id')),
                 'order_quantity':_float_or_none(data.get('order_quantity')),
                 'price':         _float_or_none(data.get('price')),
-                'active':        data.get('active'),
+                'active':        data.get('active') if data.get('active') is not None else activate,
                 'retired_date':  data.get('retired_date') or None,
                 'notes':         _str_or_none(data.get('notes')),
             })

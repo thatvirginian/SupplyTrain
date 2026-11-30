@@ -20,6 +20,7 @@ export default function VendorItemsPage() {
   const [vendorId,  setVendorId]  = useState('')
   const [linked,    setLinked]    = useState('false')   // default: unlinked
   const [hasCode,   setHasCode]   = useState('')
+  const [status,    setStatus]    = useState('')        // '' = active + unlinked, 'inactive', 'all'
 
   const debouncedSearch = useDebounce(search, 300)
 
@@ -68,6 +69,7 @@ export default function VendorItemsPage() {
       if (vendorId)         params.vendor_id = vendorId
       if (linked)           params.linked    = linked
       if (hasCode)          params.has_code  = hasCode
+      if (status)           params.status    = status
 
       const res = await axios.get('/api/vendor-items', { params })
       setItems(res.data.vendor_items)
@@ -77,7 +79,7 @@ export default function VendorItemsPage() {
     } finally {
       setLoading(false)
     }
-  }, [debouncedSearch, vendorId, linked, hasCode, page])
+  }, [debouncedSearch, vendorId, linked, hasCode, status, page])
 
   const fetchVendors = useCallback(async () => {
     try {
@@ -98,7 +100,7 @@ export default function VendorItemsPage() {
   }, [])
 
   useEffect(() => { fetchVendors(); fetchUnits() }, [fetchVendors, fetchUnits])
-  useEffect(() => { setPage(1) }, [debouncedSearch, vendorId, linked, hasCode])
+  useEffect(() => { setPage(1) }, [debouncedSearch, vendorId, linked, hasCode, status])
   useEffect(() => { fetchItems() }, [fetchItems])
 
   // Product search inside create modal
@@ -246,6 +248,14 @@ export default function VendorItemsPage() {
           <option value="true">Has Code</option>
           <option value="false">No Code</option>
         </select>
+
+        <select className="input filter-select" value={status}
+          onChange={e => setStatus(e.target.value)}
+          title="Unlinked items always show here: they become active when linked to a product with no active vendor item">
+          <option value="">Active &amp; unlinked</option>
+          <option value="inactive">Inactive</option>
+          <option value="all">All statuses</option>
+        </select>
       </div>
 
       {/* Error */}
@@ -310,7 +320,9 @@ export default function VendorItemsPage() {
                     <td>
                       {item.active
                         ? <span className="badge badge-success">Active</span>
-                        : <span className="badge badge-neutral">Inactive</span>
+                        : item.product_id
+                          ? <span className="badge badge-neutral">Inactive</span>
+                          : <span className="badge badge-neutral" title="Link it to a product to use it">Not in use</span>
                       }
                     </td>
                     <td>

@@ -133,6 +133,13 @@
 .location-item:last-child { border-bottom: none; }
 
 /* ── Locations by count day (order templates) ─────────────────────────────── */
+/* Locations panel: a wider side column; the table scrolls sideways if it still doesn't fit */
+.detail-grid.detail-grid-locations { grid-template-columns: minmax(0, 1fr) 450px; }
+@media (max-width: 1100px) {
+  .detail-grid.detail-grid-locations { grid-template-columns: 1fr; }
+}
+.loc-days-scroll { overflow-x: auto; }
+
 .loc-days-hint {
   margin:    0.75rem 1.25rem 0.25rem;
   font-size: 0.8rem;

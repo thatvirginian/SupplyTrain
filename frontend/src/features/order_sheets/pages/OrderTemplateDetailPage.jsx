@@ -487,7 +487,8 @@ export default function OrderTemplateDetailPage() {
         </div>
       </div>
 
-      <div className="detail-grid">
+      {/* The Locations panel needs a wider side column than the usual 340px (store, repeats, 7 days) */}
+      <div className={`detail-grid ${showLocations ? 'detail-grid-locations' : ''}`}>
         <div className="detail-main">
 
           {editing && (
@@ -730,6 +731,7 @@ export default function OrderTemplateDetailPage() {
                 count date; the sheet then shows on that date and every 14 / 28 days after it.
               </p>
               {daysError && <div className="alert alert-error loc-days-error">{daysError}</div>}
+              <div className="loc-days-scroll">
               <table className="loc-days-table">
                 <thead>
                   <tr>
@@ -794,6 +796,7 @@ export default function OrderTemplateDetailPage() {
                   })}
                 </tbody>
               </table>
+              </div>
             </div>
           </div>
         )}
