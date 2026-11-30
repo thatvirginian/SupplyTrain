@@ -315,6 +315,18 @@ export default function InventoryTemplateDetailPage() {
     } catch (e) { console.error(e) }
   }
 
+  // Storage areas (commissaries): limit the template to some areas; none = every area
+  const handleToggleArea = async (loc, areaId) => {
+    const next = loc.area_ids.includes(areaId)
+      ? loc.area_ids.filter(a => a !== areaId)
+      : [...loc.area_ids, areaId]
+    try {
+      await axios.put(`/api/inventory-templates/${id}/locations/${loc.location_id}/areas`,
+        { storage_area_ids: next })
+      fetchTemplate()
+    } catch (e) { console.error(e) }
+  }
+
   const toggleCollapse = (sectionId) => {
     setCollapsedSections(prev => {
       const next = new Set(prev)
@@ -328,6 +340,7 @@ export default function InventoryTemplateDetailPage() {
   if (!template) return null
 
   const assignedLocationIds = new Set((template.locations || []).map(l => l.location_id))
+  const assignedById = Object.fromEntries((template.locations || []).map(l => [l.location_id, l]))
 
   return (
     <div className="page">
@@ -589,15 +602,36 @@ export default function InventoryTemplateDetailPage() {
               <div className="location-list">
                 {locations.map(loc => {
                   const isAssigned = assignedLocationIds.has(loc.store_guid)
+                  const assigned = assignedById[loc.store_guid]
+                  const locAreas = assigned?.areas || []
                   return (
-                    <div key={loc.store_guid} className="location-row">
-                      <span className="location-name">{loc.location_name}</span>
-                      <button
-                        className={`btn btn-sm ${isAssigned ? 'btn-ghost' : 'btn-secondary'}`}
-                        style={isAssigned ? { color: 'var(--error)' } : {}}
-                        onClick={() => handleToggleLocation(loc.store_guid, isAssigned)}>
-                        {isAssigned ? 'Remove' : 'Assign'}
-                      </button>
+                    <div key={loc.store_guid}>
+                      <div className="location-row">
+                        <span className="location-name">{loc.location_name}</span>
+                        <button
+                          className={`btn btn-sm ${isAssigned ? 'btn-ghost' : 'btn-secondary'}`}
+                          style={isAssigned ? { color: 'var(--error)' } : {}}
+                          onClick={() => handleToggleLocation(loc.store_guid, isAssigned)}>
+                          {isAssigned ? 'Remove' : 'Assign'}
+                        </button>
+                      </div>
+                      {isAssigned && locAreas.length > 1 && (
+                        <div className="template-areas">
+                          <div className="template-areas-label">
+                            Areas {assigned.area_ids.length === 0
+                              ? <span>· all areas (tick to limit)</span>
+                              : <span>· only the ticked ones</span>}
+                          </div>
+                          {locAreas.map(a => (
+                            <label key={a.id} className="template-area-item">
+                              <input type="checkbox" checked={assigned.area_ids.includes(a.id)}
+                                onChange={() => handleToggleArea(assigned, a.id)} />
+                              {a.name}
+                              {!a.active && <span className="template-area-off"> (switched off)</span>}
+                            </label>
+                          ))}
+                        </div>
+                      )}
                     </div>
                   )
                 })}

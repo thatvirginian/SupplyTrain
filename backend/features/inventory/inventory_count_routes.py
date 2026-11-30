@@ -583,6 +583,16 @@ def create_inventory_submission():
                 area = resolve_area(conn, location_id, data.get('storage_area_id'))
             except AreaError as e:
                 return jsonify({'error': str(e)}), e.status
+            if area:
+                # A template limited to some areas of this location is only for those
+                limited = conn.execute(text("""
+                    SELECT array_agg(ta.storage_area_id) AS ids
+                    FROM inventory_template_areas ta
+                    JOIN storage_areas sa ON sa.id = ta.storage_area_id
+                    WHERE ta.template_id = :t AND sa.location_id = :l
+                """), {'t': template_id, 'l': location_id}).fetchone().ids
+                if limited and area['id'] not in limited:
+                    return jsonify({'error': f"That template is not for {area['name']}"}), 400
 
             # Decision #10 (reuse an existing draft or not) is still open, so this
             # keeps today's behavior: every Start creates a new draft.

@@ -31,6 +31,14 @@ export default function InventoryHomePage() {
   const [areaId, setAreaId] = useState(null)
   useEffect(() => { setAreaId(mainArea(areas)?.id ?? null) }, [areas])
 
+  // Templates for the chosen area: a template limited to some areas
+  // (area_ids) only shows for those; no areas = every area.
+  const areaTemplates = templates.filter(t =>
+    !areaId || !t.area_ids || t.area_ids.length === 0 || t.area_ids.includes(areaId))
+  useEffect(() => {
+    if (selectedTemplate && !areaTemplates.some(t => String(t.id) === String(selectedTemplate))) setSelectedTemplate('')
+  }, [areaId, templates])   // eslint-disable-line react-hooks/exhaustive-deps
+
   // Staff: their own location's templates and inventories.
   // Admins: pick a location first; templates and recent list follow it.
   const fetchData = useCallback(async () => {
@@ -148,22 +156,22 @@ export default function InventoryHomePage() {
             </p>
           ) : (
             <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap', alignItems: 'flex-end' }}>
-              <div className="form-group" style={{ margin: 0, flex: 1, minWidth: '180px' }}>
-                <label className="form-label">Template</label>
-                <select className="input" value={selectedTemplate}
-                  onChange={e => setSelectedTemplate(e.target.value)}>
-                  <option value="">Select template...</option>
-                  {templates.map(t => (
-                    <option key={t.id} value={t.id}>{t.name}</option>
-                  ))}
-                </select>
-              </div>
               {areas.length > 1 && (
                 <div className="form-group" style={{ margin: 0 }}>
                   <label className="form-label">Area</label>
                   <AreaSelect areas={areas} value={areaId} onChange={setAreaId} label="Area this inventory counts" />
                 </div>
               )}
+              <div className="form-group" style={{ margin: 0, flex: 1, minWidth: '180px' }}>
+                <label className="form-label">Template</label>
+                <select className="input" value={selectedTemplate}
+                  onChange={e => setSelectedTemplate(e.target.value)}>
+                  <option value="">{areaTemplates.length ? 'Select template...' : 'No templates for this area'}</option>
+                  {areaTemplates.map(t => (
+                    <option key={t.id} value={t.id}>{t.name}</option>
+                  ))}
+                </select>
+              </div>
               <div className="form-group" style={{ margin: 0 }}>
                 <label className="form-label">Count Date</label>
                 <input className="input" type="date" value={countDate}

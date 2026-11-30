@@ -12,6 +12,13 @@
 #   POST    /api/inventory-templates/<int:template_id>/sort                     sort_inventory_template
 #   POST    /api/inventory-templates/<int:template_id>/locations                add_inventory_template_location
 #   DELETE  /api/inventory-templates/<int:template_id>/locations/<location_id>  remove_inventory_template_location
+#   PUT     /api/inventory-templates/<int:template_id>/locations/<location_id>/areas  set_inventory_template_areas
+#
+# Storage areas (commissaries, storage_areas_plan.md): a template assigned to a
+# commissary can be limited to some of its areas (inventory_template_areas).
+# No areas = every area. The location list (?location_id) returns area_ids per
+# template ([] = every area); the template GET returns, per location, its
+# area_ids and the location's areas to choose from.
 #   POST    /api/inventory-sections                                             create_inventory_section
 #   PUT     /api/inventory-sections/<int:section_id>                            update_inventory_section
 #   DELETE  /api/inventory-sections/<int:section_id>                            delete_inventory_section
@@ -71,7 +78,13 @@ def list_inventory_templates():
                 SELECT
                     it.id, it.name, it.notes, it.active,
                     it.created_at, it.updated_at,
-                    COUNT(DISTINCT its.id) AS section_count
+                    COUNT(DISTINCT its.id) AS section_count,
+                    COALESCE((
+                        SELECT array_agg(ta.storage_area_id ORDER BY ta.storage_area_id)
+                        FROM inventory_template_areas ta
+                        JOIN storage_areas sa ON sa.id = ta.storage_area_id
+                        WHERE ta.template_id = it.id AND sa.location_id = :location_id
+                    ), ARRAY[]::integer[]) AS area_ids
                 FROM inventory_templates it
                 JOIN inventory_template_locations itl ON itl.template_id = it.id
                 LEFT JOIN inventory_template_sections its ON its.template_id = it.id
@@ -81,7 +94,13 @@ def list_inventory_templates():
                 ORDER BY it.name
             """), {'location_id': location_id}).mappings().all()
 
-    return jsonify([dict(r) for r in rows])
+    out = []
+    for r in rows:
+        d = dict(r)
+        if 'area_ids' in d:
+            d['area_ids'] = list(d['area_ids'] or [])
+        out.append(d)
+    return jsonify(out)
 
 
 @bp.route('/inventory-templates', methods=['POST'])
@@ -174,6 +193,19 @@ def get_inventory_template(template_id):
             WHERE itl.template_id = :id
             ORDER BY l.location_name
         """), {'id': template_id}).mappings().all()
+        # Storage areas of the assigned locations (commissaries), and which ones
+        # this template is limited to. Switched-off areas show only when chosen.
+        area_rows = conn.execute(text("""
+            SELECT sa.id, sa.location_id, sa.name, sa.kind, sa.active,
+                   (ta.template_id IS NOT NULL) AS chosen
+            FROM storage_areas sa
+            JOIN inventory_template_locations itl
+                 ON itl.location_id = sa.location_id AND itl.template_id = :id
+            LEFT JOIN inventory_template_areas ta
+                 ON ta.storage_area_id = sa.id AND ta.template_id = :id
+            WHERE sa.active OR ta.template_id IS NOT NULL
+            ORDER BY (sa.kind = 'main') DESC, sa.sort_order, lower(sa.name)
+        """), {'id': template_id}).mappings().all()
 
     result = dict(template)
     # Merge count units into items
@@ -185,7 +217,16 @@ def get_inventory_template(template_id):
                 item['count_units'] = count_units_map.get(item['id'], [])
         sections_list.append(sd)
     result['sections']  = sections_list
-    result['locations'] = [dict(l) for l in locations]
+    by_loc = {}
+    for a in area_rows:
+        by_loc.setdefault(str(a['location_id']), []).append(a)
+    result['locations'] = []
+    for l in locations:
+        d = dict(l)
+        mine = by_loc.get(str(l['location_id']), [])
+        d['areas'] = [{'id': a['id'], 'name': a['name'], 'kind': a['kind'], 'active': a['active']} for a in mine]
+        d['area_ids'] = [a['id'] for a in mine if a['chosen']]
+        result['locations'].append(d)
     return jsonify(result)
 
 
@@ -287,9 +328,61 @@ def remove_inventory_template_location(template_id, location_id):
                 DELETE FROM inventory_template_locations
                 WHERE template_id = :template_id AND location_id = :location_id
             """), {'template_id': template_id, 'location_id': location_id})
+            # Its area limits at that location go with it
+            conn.execute(text("""
+                DELETE FROM inventory_template_areas ta
+                USING storage_areas sa
+                WHERE ta.storage_area_id = sa.id AND ta.template_id = :template_id
+                  AND sa.location_id = :location_id
+            """), {'template_id': template_id, 'location_id': location_id})
         return jsonify({'status': 'ok'})
     except Exception as e:
         logger.error(f'remove_inventory_template_location: {e}')
+        return jsonify({'error': str(e)}), 500
+
+
+@bp.route('/inventory-templates/<int:template_id>/locations/<location_id>/areas', methods=['PUT'])
+@admin_required
+def set_inventory_template_areas(template_id, location_id):
+    """
+    Limit the template to some storage areas of one location (a commissary).
+    Body: {storage_area_ids: [..]}; [] = every area. The template must be
+    assigned to the location, and every area must belong to it.
+    """
+    data = request.get_json(force=True) or {}
+    ids = data.get('storage_area_ids')
+    if not isinstance(ids, list):
+        return jsonify({'error': 'storage_area_ids must be a list'}), 400
+    try:
+        ids = sorted({int(i) for i in ids})
+    except (TypeError, ValueError):
+        return jsonify({'error': 'storage_area_ids must be numbers'}), 400
+    try:
+        with get_engine().begin() as conn:
+            assigned = conn.execute(text("""
+                SELECT 1 FROM inventory_template_locations
+                WHERE template_id = :t AND location_id = :l
+            """), {'t': template_id, 'l': location_id}).fetchone()
+            if not assigned:
+                return jsonify({'error': 'Assign the template to this location first'}), 400
+            if ids:
+                found = conn.execute(text("""
+                    SELECT COUNT(*) FROM storage_areas WHERE id = ANY(:ids) AND location_id = :l
+                """), {'ids': ids, 'l': location_id}).scalar()
+                if found != len(ids):
+                    return jsonify({'error': 'Every area must belong to this location'}), 400
+            conn.execute(text("""
+                DELETE FROM inventory_template_areas ta
+                USING storage_areas sa
+                WHERE ta.storage_area_id = sa.id AND ta.template_id = :t AND sa.location_id = :l
+            """), {'t': template_id, 'l': location_id})
+            for i in ids:
+                conn.execute(text("""
+                    INSERT INTO inventory_template_areas (template_id, storage_area_id) VALUES (:t, :a)
+                """), {'t': template_id, 'a': i})
+        return jsonify({'status': 'ok', 'storage_area_ids': ids})
+    except Exception as e:
+        logger.error(f'set_inventory_template_areas: {e}')
         return jsonify({'error': str(e)}), 500
 
 

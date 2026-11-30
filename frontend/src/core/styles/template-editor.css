@@ -300,3 +300,39 @@
     grid-template-columns: 1fr;
   }
 }
+
+/* Inventory template: storage areas under an assigned commissary */
+.template-areas {
+  margin:        -0.15rem 0 0.5rem 0.75rem;
+  padding:       0.4rem 0.6rem;
+  border-left:   2px solid var(--border);
+  display:       flex;
+  flex-direction: column;
+  gap:           0.2rem;
+}
+.template-areas-label {
+  font-size:      0.7rem;
+  font-weight:    600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color:          var(--text-muted);
+}
+.template-areas-label span { font-weight: 400; text-transform: none; letter-spacing: 0; }
+.template-area-item {
+  display:     flex;
+  gap:         0.45rem;
+  align-items: center;
+  font-size:   0.82rem;
+  cursor:      pointer;
+}
+.template-area-off { color: var(--text-muted); font-size: 0.75rem; }
+
+/* Locations panel rows (inventory template) */
+.location-row {
+  display:         flex;
+  justify-content: space-between;
+  align-items:     center;
+  gap:             0.5rem;
+  padding:         0.35rem 0;
+}
+.location-row .location-name { font-size: 0.88rem; }
