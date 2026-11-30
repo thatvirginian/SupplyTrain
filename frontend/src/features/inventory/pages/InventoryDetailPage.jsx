@@ -268,7 +268,7 @@ export default function InventoryDetailPage() {
                   )}
                   {isSubmitted && item.is_day_count === false && (
                     <span className="inv-replaced-badge"
-                      title="A later inventory that day also counted this product. This number is kept here, but the later one is the day's count.">
+                      title="A later inventory that day (of the same area, at a commissary with storage areas) also counted this product. This number is kept here, but the later one is the day's count.">
                       replaced by later count
                     </span>
                   )}

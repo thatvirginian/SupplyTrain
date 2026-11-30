@@ -14,6 +14,11 @@
 # If that unit has no conversion to a count's base unit, the count is shown in
 # its base unit instead (never guessed).
 #
+# A commissary with storage areas (storage_areas_plan.md) is shown ONE area at a
+# time (?storage_area_id, default Main): the day's count, "replaced N earlier"
+# and the last count all come from that area (inventory_area_counts). Without
+# areas the location's day's count (inventory_counts) is used, as before.
+#
 # Endpoints in this file:
 #   GET  /api/inventory/daily   get_daily_inventory
 # =============================================================================
@@ -60,6 +65,7 @@ def get_daily_inventory():
         vendor_id     optional (the store's vendor for the product)
         search        optional, product name contains
         counted_only  true = only products counted on that date
+        storage_area_id  a commissary's storage area (default Main)
     """
     count_date   = request.args.get('date') or date_cls.today().isoformat()
     category_id  = request.args.get('category_id', type=int)
@@ -90,7 +96,31 @@ def get_daily_inventory():
         if not location:
             return jsonify({'error': 'Location not found'}), 404
 
+        # Storage area (commissaries with areas): a switched-off area can still be looked at
+        main = conn.execute(text("""
+            SELECT id, name FROM storage_areas WHERE location_id = :loc AND kind = 'main'
+        """), {'loc': location_id}).mappings().fetchone()
+        area = None
+        if main:
+            area = main
+            want = request.args.get('storage_area_id', type=int)
+            if want and want != main['id']:
+                area = conn.execute(text("""
+                    SELECT id, name FROM storage_areas WHERE id = :id AND location_id = :loc
+                """), {'id': want, 'loc': location_id}).mappings().fetchone()
+                if not area:
+                    return jsonify({'error': 'That storage area does not belong to this location'}), 400
+
         filters, params = [], {'loc': location_id, 'day': count_date}
+        if area:
+            params.update({'area': area['id'], 'main': main['id']})
+            counts_table = 'inventory_area_counts'
+            d_area    = 'AND d.storage_area_id = :area'
+            ic_area   = 'AND ic.storage_area_id = :area'
+            iv2_area  = 'AND COALESCE(iv2.storage_area_id, :main) = :area'
+        else:
+            counts_table = 'inventory_counts'
+            d_area = ic_area = iv2_area = ''
         if category_id:
             filters.append('p.category_id = :category_id')
             params['category_id'] = category_id
@@ -123,7 +153,7 @@ def get_daily_inventory():
                 WHERE stl.location_id = :loc
                 UNION
                 -- Counted at the store at any time
-                SELECT DISTINCT product_id FROM inventory_counts WHERE location_id = :loc
+                SELECT DISTINCT ic.product_id FROM {counts_table} ic WHERE ic.location_id = :loc {ic_area}
             )
             SELECT
                 p.id   AS product_id,
@@ -153,7 +183,7 @@ def get_daily_inventory():
                    FROM inventory_submission_counts c2
                    JOIN inventory_submissions iv2 ON iv2.id = c2.inventory_submission_id
                   WHERE iv2.location_id = :loc AND iv2.count_date = CAST(:day AS date)
-                    AND iv2.status = 'submitted' AND c2.product_id = p.id
+                    AND iv2.status = 'submitted' AND c2.product_id = p.id {iv2_area}
                     AND iv2.id IS DISTINCT FROM d.inventory_submission_id) AS replaced_count,
 
                 -- The last count before this date
@@ -168,17 +198,18 @@ def get_daily_inventory():
             LEFT JOIN vendor_items lvi_vi    ON lvi_vi.id = lvi.vendor_item_id
             LEFT JOIN vendor_items vi        ON vi.product_id = p.id AND vi.active
             LEFT JOIN vendors v              ON v.id = COALESCE(lvi_vi.vendor_id, vi.vendor_id)
-            LEFT JOIN inventory_counts d
+            LEFT JOIN {counts_table} d
                    ON d.location_id = :loc AND d.product_id = p.id AND d.count_date = CAST(:day AS date)
+                  {d_area}
             LEFT JOIN inventory_submissions ivs ON ivs.id = d.inventory_submission_id
             LEFT JOIN inventory_templates it    ON it.id = ivs.template_id
             LEFT JOIN sheet_submissions ss      ON ss.id = ivs.sheet_submission_id
             LEFT JOIN sheet_templates st        ON st.id = ss.template_id
             LEFT JOIN LATERAL (
                 SELECT ic.count_date, ic.base_quantity, ic.base_unit_id
-                FROM inventory_counts ic
+                FROM {counts_table} ic
                 WHERE ic.location_id = :loc AND ic.product_id = p.id
-                  AND ic.count_date < CAST(:day AS date)
+                  AND ic.count_date < CAST(:day AS date) {ic_area}
                 ORDER BY ic.count_date DESC
                 LIMIT 1
             ) last ON TRUE
@@ -238,6 +269,8 @@ def get_daily_inventory():
     return jsonify({
         'location_id':   location['location_id'],
         'location_name': location['location_name'],
+        'storage_area_id':   area['id'] if area else None,
+        'storage_area_name': area['name'] if area else None,
         'date':          count_date,
         'products':      products,
         'counted':       sum(1 for p in products if p['counted']),

@@ -285,7 +285,8 @@ def get_inventory_submission(submission_id):
             return jsonify({'error': 'Inventory not found'}), 404
 
         # What THIS inventory counted, one row per product (base units).
-        # is_day_count: this inventory currently holds the day's count for the product.
+        # is_day_count: this inventory currently holds the day's count for the product
+        # (for its storage area, at a commissary with areas).
         items = conn.execute(text("""
             SELECT
                 c.id, c.product_id,
@@ -302,7 +303,7 @@ def get_inventory_submission(submission_id):
                 v.name      AS vendor_name,
                 ou.name     AS order_unit,
                 pu.name     AS par_unit,
-                (d.id IS NOT NULL) AS is_day_count
+                (d.id IS NOT NULL OR ac.id IS NOT NULL) AS is_day_count
             FROM inventory_submission_counts c
             JOIN products p                  ON c.product_id    = p.id
             LEFT JOIN product_categories cat ON p.category_id   = cat.id
@@ -313,6 +314,11 @@ def get_inventory_submission(submission_id):
             LEFT JOIN inventory_counts d
                    ON d.inventory_submission_id = c.inventory_submission_id
                   AND d.product_id              = c.product_id
+            -- A commissary with storage areas: inventory_counts holds Main only, so a
+            -- site's inventory holds its area's day's count in inventory_area_counts.
+            LEFT JOIN inventory_area_counts ac
+                   ON ac.inventory_submission_id = c.inventory_submission_id
+                  AND ac.product_id              = c.product_id
             WHERE c.inventory_submission_id = :id
             ORDER BY cat.name, p.name
         """), {'id': submission_id}).mappings().all()

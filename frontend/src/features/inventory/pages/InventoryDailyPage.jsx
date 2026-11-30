@@ -4,6 +4,7 @@
 // The daily inventory for one store: every product the store inventories, with
 // the day's count (latest submitted inventory wins) shown in one chosen unit per
 // product. Products not counted that day show their last count in grey.
+// A commissary with storage areas is shown one area at a time (default Main).
 // Data: GET /api/inventory/daily (backend/features/inventory/inventory_daily_routes.py)
 // =============================================================================
 import { useState, useEffect, useCallback } from 'react'
@@ -11,6 +12,7 @@ import { useNavigate } from 'react-router-dom'
 import axios from 'axios'
 import { useAuth } from '../../../core/auth/AuthContext.js'
 import { useDebounce } from '../../../core/hooks/useDebounce'
+import { useStorageAreas, AreaSelect } from '../../commissary/components/AreaPicker.jsx'
 import { formatDateShort, formatTimestamp, parseLocalDate } from '../../../core/utils/dateUtils.js'
 import '../../../core/styles/shared-ui.css'
 import './InventoryDailyPage.css'
@@ -53,6 +55,9 @@ export default function InventoryDailyPage() {
   const [categoryId,  setCategoryId]  = useState('')
   const [vendorId,    setVendorId]    = useState('')
   const [countedOnly, setCountedOnly] = useState(false)
+  const [areaId,      setAreaId]      = useState(null)      // null = Main
+  const areas = useStorageAreas(locationId, isAdmin)
+  useEffect(() => { setAreaId(null) }, [locationId])
   const debouncedSearch = useDebounce(search, 300)
 
   const [data,    setData]    = useState(null)
@@ -85,6 +90,7 @@ export default function InventoryDailyPage() {
       if (categoryId)      params.category_id  = categoryId
       if (vendorId)        params.vendor_id    = vendorId
       if (countedOnly)     params.counted_only = 'true'
+      if (areaId)          params.storage_area_id = areaId
       const res = await axios.get('/api/inventory/daily', { params })
       setData(res.data)
     } catch (e) {
@@ -92,7 +98,7 @@ export default function InventoryDailyPage() {
     } finally {
       setLoading(false)
     }
-  }, [isAdmin, locationId, date, debouncedSearch, categoryId, vendorId, countedOnly])
+  }, [isAdmin, locationId, date, debouncedSearch, categoryId, vendorId, countedOnly, areaId])
 
   useEffect(() => { fetchDaily() }, [fetchDaily])
 
@@ -113,7 +119,7 @@ export default function InventoryDailyPage() {
           <h1 className="page-title">Daily Inventory</h1>
           <p className="page-subtitle">
             {data
-              ? <>{data.location_name} · {formatDateShort(data.date)} · {data.counted} of {total} counted</>
+              ? <>{data.location_name}{areas.length > 1 && data.storage_area_name ? ` · ${data.storage_area_name}` : ''} · {formatDateShort(data.date)} · {data.counted} of {total} counted</>
               : 'What was on hand each day, from the latest submitted count'}
           </p>
         </div>
@@ -131,6 +137,8 @@ export default function InventoryDailyPage() {
             ))}
           </select>
         )}
+        <AreaSelect areas={areas} value={areaId ?? data?.storage_area_id ?? ''}
+          onChange={id => setAreaId(id)} label="Storage area" style={{ minWidth: '9rem' }} />
         <input className="input filter-select" type="date" value={date}
           onChange={e => setDate(e.target.value)} />
         <input className="input filter-search" placeholder="Search products..."
