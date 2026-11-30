@@ -150,7 +150,9 @@ def storage_area_stock():
     """
     Commissary Stock overview. Per product: each area's latest count ON OR BEFORE
     ?date (default today) with its date, and the total over the areas.
-    Shown in the product's inventory unit when it has one that converts, else base.
+    Shown in the same unit as Daily Inventory: the product's inventory unit, else
+    this commissary's vendor order unit, else the active vendor item's order unit,
+    else base; a unit with no conversion falls back to base (never guessed).
     Params: location_id (admins), date, search.
     """
     as_of = request.args.get('date') or _today_local()
@@ -173,13 +175,24 @@ def storage_area_stock():
             pids = list({r['product_id'] for r in rows})
             prods = {r['id']: dict(r) for r in conn.execute(text("""
                 SELECT p.id, p.name, c.name AS category, p.base_unit_id, bu.name AS base_unit,
-                       p.inventory_unit_id, iu.name AS inventory_unit
+                       COALESCE(p.inventory_unit_id, lvi.order_unit_id, vi.order_unit_id) AS inventory_unit_id,
+                       iu.name AS inventory_unit
                 FROM products p
                 LEFT JOIN product_categories c ON c.id = p.category_id
                 LEFT JOIN units bu ON bu.id = p.base_unit_id
-                LEFT JOIN units iu ON iu.id = p.inventory_unit_id
+                LEFT JOIN LATERAL (
+                    SELECT v.order_unit_id
+                    FROM location_vendor_items l JOIN vendor_items v ON v.id = l.vendor_item_id
+                    WHERE l.product_id = p.id AND l.location_id = :lid AND l.active
+                    ORDER BY l.id LIMIT 1
+                ) lvi ON TRUE
+                LEFT JOIN LATERAL (
+                    SELECT v.order_unit_id FROM vendor_items v
+                    WHERE v.product_id = p.id AND v.active ORDER BY v.id LIMIT 1
+                ) vi ON TRUE
+                LEFT JOIN units iu ON iu.id = COALESCE(p.inventory_unit_id, lvi.order_unit_id, vi.order_unit_id)
                 WHERE p.id = ANY(:ids)
-            """), {'ids': pids or [0]}).mappings().all()}
+            """), {'ids': pids or [0], 'lid': location_id}).mappings().all()}
             units = ({p['inventory_unit_id'] for p in prods.values()} | {r['base_unit_id'] for r in rows})
             units.discard(None)
             conv = load_conversion_map(conn, pids, units, {p['base_unit_id'] for p in prods.values()})

@@ -415,3 +415,32 @@
 /* Commissary Stock overview */
 .stock-cell-date { display: block; font-size: 0.62rem; color: var(--text-muted); font-family: var(--font-body); }
 .stock-total     { font-weight: 700; }
+
+/* Checkbox dropdown: All / None links */
+.check-dd-links {
+  display:         flex;
+  gap:             0.75rem;
+  padding:         0.35rem 0.75rem 0.4rem;
+  border-bottom:   1px solid var(--border);
+  margin-bottom:   0.2rem;
+}
+.check-dd-links .link-btn {
+  background: none;
+  border:     none;
+  padding:    0;
+  font-size:  0.78rem;
+  color:      var(--accent, #2563eb);
+  cursor:     pointer;
+}
+.check-dd-links .link-btn:hover { text-decoration: underline; }
+.area-multi-menu { max-height: 60vh; overflow-y: auto; }
+
+/* Comm Stock filter row */
+.stock-filters {
+  display:       flex;
+  gap:           0.5rem;
+  align-items:   center;
+  flex-wrap:     wrap;
+  margin-bottom: 1rem;
+}
+.stock-filters .area-multi-btn { height: 100%; padding-top: 0.5rem; padding-bottom: 0.5rem; }

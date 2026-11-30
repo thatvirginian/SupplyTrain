@@ -70,3 +70,46 @@ export function AreaMultiSelect({ areas, value, onChange, label = 'Areas' }) {
     </div>
   )
 }
+
+// A checkbox dropdown for any list (Comm Stock: areas, categories).
+//   options  [{ id, label, hint? }]
+//   value    array of chosen ids (the caller keeps it; empty = nothing chosen)
+//   label    button prefix ("Areas"), allText shown when every option is chosen
+export function CheckDropdown({ options, value, onChange, label, allText = 'All', align = 'right' }) {
+  const [open, setOpen] = useState(false)
+  const ref = useRef(null)
+  useEffect(() => {
+    if (!open) return
+    const close = e => { if (ref.current && !ref.current.contains(e.target)) setOpen(false) }
+    document.addEventListener('mousedown', close)
+    return () => document.removeEventListener('mousedown', close)
+  }, [open])
+  const chosen = options.filter(o => value.includes(o.id))
+  const text = chosen.length === options.length ? allText
+    : chosen.length === 0 ? 'None'
+    : chosen.length <= 2 ? chosen.map(o => o.label).join(' + ')
+    : `${chosen.length} of ${options.length}`
+  const toggle = id => onChange(value.includes(id) ? value.filter(x => x !== id) : [...value, id])
+  return (
+    <div className="area-multi" ref={ref}>
+      <button type="button" className="btn btn-secondary btn-sm area-multi-btn"
+        aria-haspopup="true" aria-expanded={open} onClick={() => setOpen(o => !o)}>
+        {label}: {text} ▾
+      </button>
+      {open && (
+        <div className="area-multi-menu" role="menu" style={align === 'left' ? { left: 0, right: 'auto' } : undefined}>
+          <div className="check-dd-links">
+            <button type="button" className="link-btn" onClick={() => onChange(options.map(o => o.id))}>All</button>
+            <button type="button" className="link-btn" onClick={() => onChange([])}>None</button>
+          </div>
+          {options.map(o => (
+            <label key={o.id} className="area-multi-item">
+              <input type="checkbox" checked={value.includes(o.id)} onChange={() => toggle(o.id)} />
+              {o.label}{o.hint && <span className="prod-muted"> {o.hint}</span>}
+            </label>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
