@@ -131,6 +131,16 @@
 }
 
 /* The units a count was typed in, under the base-unit total */
+/* The count as entered, when it was not simply the base unit: one line per count unit */
+.inv-counted-main {
+  display:        flex;
+  flex-direction: column;
+}
+
+.inv-counted-line {
+  white-space: nowrap;
+}
+
 .inv-counted-as {
   display:     block;
   font-size:   0.7rem;

@@ -289,9 +289,22 @@ export default function InventoryDetailPage() {
                         else startEditing(item)
                       }}
                       title={canCorrect ? 'Click to correct' : ''}>
-                      {formatQty(item.base_quantity, item.base_unit)}
-                      {countedAs(item) && (
-                        <span className="inv-counted-as">{countedAs(item)}</span>
+                      {/* Led by the count as entered, one line per count unit
+                          ("1 case" / "12 sleeve"); the stored total in the base
+                          unit goes underneath */}
+                      {countedAs(item) ? (
+                        <>
+                          <span className="inv-counted-main">
+                            {linesFor(item).map(l => (
+                              <span key={l.unit_id} className="inv-counted-line">
+                                {formatQty(l.quantity, l.unit_name).trim()}
+                              </span>
+                            ))}
+                          </span>
+                          <span className="inv-counted-as">= {formatQty(item.base_quantity, item.base_unit)}</span>
+                        </>
+                      ) : (
+                        formatQty(item.base_quantity, item.base_unit)
                       )}
                       {item.original_quantity != null && (
                         <span className="inv-original-qty">
