@@ -344,9 +344,11 @@ def _print_data(conn, template_id, location_id=None, day=None):
     What the print shows: the template's lines in order, and one page per
     (assigned store, count day) with that store's par for that day.
       name = the product's internal name (the sheet shorthand) when set, else its name
+      units = one row per count unit (each with its own O/H box); the par's unit
+             first, with the par on it
       par  = the store's par for the weekday (else its every-day par), manual over
-             recommended, shown in the line's first count unit (converted to it;
-             left in its own unit when it doesn't convert)
+             recommended; when the line doesn't count in the par's unit, converted
+             into the first count unit (or printed with its unit when it doesn't convert)
       pack / code = the vendor item the store orders the product from (its own
              item, else the product's active item), only when that vendor isn't the
              commissary (flagged, or "commissary" in its name); a page shows PACK /
@@ -364,8 +366,8 @@ def _print_data(conn, template_id, location_id=None, day=None):
         SELECT ss.id AS section_id, ss.name AS section_name,
                ssi.id AS item_id, ssi.product_id, p.base_unit_id,
                COALESCE(NULLIF(TRIM(p.internal_name), ''), p.name) AS product_name,
-               (SELECT ssiu.unit_id FROM sheet_section_item_units ssiu
-                 WHERE ssiu.item_id = ssi.id ORDER BY ssiu.sort_order, ssiu.id LIMIT 1) AS unit_id
+               ARRAY(SELECT ssiu.unit_id FROM sheet_section_item_units ssiu
+                      WHERE ssiu.item_id = ssi.id ORDER BY ssiu.sort_order, ssiu.id) AS unit_ids
         FROM sheet_sections ss
         JOIN sheet_section_items ssi ON ssi.section_id = ss.id
         JOIN products p ON p.id = ssi.product_id
@@ -412,7 +414,13 @@ def _print_data(conn, template_id, location_id=None, day=None):
         """), {'pids': pids}).mappings():
             active[r['product_id']] = r
 
-    unit_ids = {r['unit_id'] for r in lines if r['unit_id']}
+    # count units per line, in template order; the base unit when the line has none
+    def _id_list(v):     # an int[] as a list, keeping its order (drivers may hand back '{3,1}')
+        if isinstance(v, str):
+            v = [x for x in v.strip('{}').split(',') if x.strip()]
+        return [int(x) for x in (v or [])]
+    lines = [dict(r, unit_ids=_id_list(r['unit_ids']) or [r['base_unit_id']]) for r in lines]
+    unit_ids = {u for r in lines for u in r['unit_ids'] if u}
     for p in pars.values():
         unit_ids.update(u for u in (p['override_unit_id'], p['recommended_unit_id']) if u)
     base_ids = {r['base_unit_id'] for r in lines if r['base_unit_id']}
@@ -423,24 +431,37 @@ def _print_data(conn, template_id, location_id=None, day=None):
                               {'ids': list(unit_ids)}):
             unit_names[r.id] = r.name
 
-    def par_text(line, loc_id, d):
+    def par_for(line, loc_id, d):
+        """(qty, unit_id) of the store's par for the weekday, else its every-day par; manual over recommended."""
         p = pars.get((line['product_id'], loc_id, d)) if d is not None else None
         p = p or pars.get((line['product_id'], loc_id, None))
         if not p:
-            return ''
+            return None, None
         if p['override_qty'] is not None:
-            qty, unit = p['override_qty'], p['override_unit_id']
-        else:
-            qty, unit = p['recommended_qty'], p['recommended_unit_id']
+            return p['override_qty'], p['override_unit_id']
+        return p['recommended_qty'], p['recommended_unit_id']
+
+    def unit_rows(line, loc_id, d):
+        """
+        The line's count units in print order, and the par text for the first one.
+        The par's unit comes first when the line counts in it (par shown as is);
+        otherwise the par is converted into the first count unit, or printed with
+        its own unit name when it doesn't convert.
+        """
+        units = list(line['unit_ids'])
+        qty, punit = par_for(line, loc_id, d)
         if qty is None:
-            return ''
-        if not unit or unit == line['unit_id']:
-            return _fmt_qty(qty)
-        f_par = base_factor(conv, unit, line['base_unit_id'], line['product_id'])
-        f_cnt = base_factor(conv, line['unit_id'], line['base_unit_id'], line['product_id'])
+            return units, ''
+        if punit in units:
+            units.remove(punit)
+            return [punit] + units, _fmt_qty(qty)
+        if not punit:
+            return units, _fmt_qty(qty)
+        f_par = base_factor(conv, punit, line['base_unit_id'], line['product_id'])
+        f_cnt = base_factor(conv, units[0], line['base_unit_id'], line['product_id'])
         if f_par and f_cnt:
-            return _fmt_qty(float(qty) * f_par / f_cnt)
-        return f"{_fmt_qty(qty)} {unit_names.get(unit, '')}".strip()
+            return units, _fmt_qty(float(qty) * f_par / f_cnt)
+        return units, f"{_fmt_qty(qty)} {unit_names.get(punit, '')}".strip()
 
     def rows_for(loc_id, d):
         rows, last, coded = [], None, 0
@@ -453,9 +474,13 @@ def _print_data(conn, template_id, location_id=None, day=None):
             if vi and not vi['is_commissary']:
                 code, pack = (vi['vendor_code'] or ''), (vi['packaging'] or '')
                 coded += 1 if code else 0
+            units, par = unit_rows(line, loc_id, d)
             rows.append({'kind': 'item', 'name': line['product_name'],
-                         'unit': unit_names.get(line['unit_id'], ''),
-                         'par': par_text(line, loc_id, d), 'pack': pack, 'code': code})
+                         'unit': unit_names.get(units[0], ''),
+                         'par': par, 'pack': pack, 'code': code})
+            # one more row (its own O/H box) per extra count unit
+            for u in units[1:]:
+                rows.append({'kind': 'unit', 'unit': unit_names.get(u, '')})
         # PACK / CODE columns for vendor sheets: most lines ordered from an outside vendor
         return rows, bool(lines) and coded * 2 >= len(lines)
 

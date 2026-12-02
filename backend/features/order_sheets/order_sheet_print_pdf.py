@@ -13,7 +13,8 @@
 #       data = order_sheet_template_routes._print_data(...):
 #         {template_name, printed_at, pages: [{location_name, abbreviation, day_label,
 #          day_name, schedule_note, show_codes, rows: [{kind: 'section', name} |
-#          {kind: 'item', name, unit, par, pack, code}]}]}
+#          {kind: 'item', name, unit, par, pack, code} |
+#          {kind: 'unit', unit}  <- another count unit of the item above: its own O/H row]}]}
 #
 # Rows are as tall as the page allows (room to write), between ROW_MIN and ROW_MAX.
 # Vendor sheets (show_codes) get a Code column.
@@ -108,7 +109,7 @@ def _sections(page):
         if r['kind'] == 'section':
             out.append([r['name'], 0])
         elif out:
-            out[-1][1] += 1
+            out[-1][1] += 1          # an item row or an extra count-unit row
         else:
             out.append(['', 1])
     return out
@@ -181,15 +182,25 @@ def _section_tables(page, h):
             # writing boxes: light lines between O/H, Par, Ord, ✓
             ('LINEBEFORE', (par_col - 1, 1), (-1, -1), 0.25, DGREY),
         ]
+        shade, n_item = False, 0
         for i, r in enumerate(lines, start=2):
-            name_txt = _fit(r['name'], widths[0] - 5, 'Times-Roman', fs)
             unit_txt = _fit(r.get('unit') or '', widths[unit_col] - 5, 'Times-Roman', fs)
-            if show_codes:
-                data.append([name_txt, _fit(r.get('code') or '', widths[1] - 5, 'Times-Roman', fs),
-                             unit_txt, '', r.get('par') or '', '', ''])
+            if r['kind'] == 'unit':
+                # an extra count unit of the line above: its own O/H box, same shading, no line between
+                name_txt, code_txt, par_txt = '', '', ''
+                style.append(('LINEABOVE', (0, i), (unit_col - 1, i), 0.6,
+                              LGREY if shade else WHITE))
             else:
-                data.append([name_txt, unit_txt, '', r.get('par') or '', '', ''])
-            if i % 2 == 1:
+                n_item += 1
+                shade = n_item % 2 == 0
+                name_txt = _fit(r['name'], widths[0] - 5, 'Times-Roman', fs)
+                code_txt = _fit(r.get('code') or '', widths[1] - 5, 'Times-Roman', fs) if show_codes else ''
+                par_txt = r.get('par') or ''
+            if show_codes:
+                data.append([name_txt, code_txt, unit_txt, '', par_txt, '', ''])
+            else:
+                data.append([name_txt, unit_txt, '', par_txt, '', ''])
+            if shade:
                 style.append(('BACKGROUND', (0, i), (-1, i), LGREY))
         t = Table(data, colWidths=widths, rowHeights=[BAR_H, SUB_H] + [h] * len(lines), repeatRows=2)
         t.setStyle(TableStyle(style))
