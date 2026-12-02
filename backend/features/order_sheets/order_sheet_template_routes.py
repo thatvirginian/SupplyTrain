@@ -8,6 +8,9 @@
 #   POST    /api/sheet-templates                                            create_sheet_template
 #   POST    /api/sheet-templates/<int:template_id>/sort                     sort_sheet_template
 #   GET     /api/sheet-templates/<int:template_id>                          get_sheet_template
+#   GET     /api/sheet-templates/<int:template_id>/print                    print_sheet_template
+#           PDF like the paper count sheets: a page per store and count day, that day's pars
+#           (?location_id= one store, ?day=0-6 one weekday; non-admins get their own store)
 #   POST    /api/sheet-templates/<int:template_id>/duplicate                duplicate_sheet_template
 #   POST    /api/sheet-templates/<int:template_id>/toggle-active            toggle_template_active
 #   PUT     /api/sheet-templates/<int:template_id>                          update_sheet_template
@@ -24,7 +27,7 @@
 #   DELETE  /api/sheet-section-items/<int:item_id>                          remove_section_item
 # =============================================================================
 
-from flask import Blueprint, jsonify, request, g
+from flask import Blueprint, jsonify, request, g, send_file
 from sqlalchemy import text
 import logging
 
@@ -32,9 +35,10 @@ from core.auth import (
     admin_required, staff_required, _get_user_location,
 )
 from core.database import get_engine
-from core.units import has_base_conversion
+from core.units import has_base_conversion, load_conversion_map, base_factor
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
+import io
 import os
 
 ALL_DAYS = [0, 1, 2, 3, 4, 5, 6]   # 0 = Sunday ... 6 = Saturday (same as product_par_levels.day_of_week)
@@ -322,6 +326,187 @@ def get_sheet_template(template_id):
                 item['count_units'] = count_units_map.get(item['id'], [])
 
     return jsonify(result)
+
+
+DAY_ABBR = ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT']
+DAY_FULL = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
+
+
+def _fmt_qty(v):
+    if v is None:
+        return ''
+    v = round(float(v), 2)
+    return str(int(v)) if v == int(v) else f'{v:g}'
+
+
+def _print_data(conn, template_id, location_id=None, day=None):
+    """
+    What the print shows: the template's lines in order, and one page per
+    (assigned store, count day) with that store's par for that day.
+      name = the product's internal name (the sheet shorthand) when set, else its name
+      par  = the store's par for the weekday (else its every-day par), manual over
+             recommended, shown in the line's first count unit (converted to it;
+             left in its own unit when it doesn't convert)
+      pack / code = the vendor item the store orders the product from (its own
+             item, else the product's active item), only when that vendor isn't the
+             commissary (flagged, or "commissary" in its name); a page shows PACK /
+             CODE columns when at least half its lines have a code
+    Weekly assignments give a page per checked day; every 14 / 28 days gives one
+    page on the start date's weekday.
+    Returns None when the template doesn't exist.
+    """
+    tmpl = conn.execute(text("SELECT id, name FROM sheet_templates WHERE id = :id"),
+                        {'id': template_id}).mappings().first()
+    if not tmpl:
+        return None
+
+    lines = conn.execute(text("""
+        SELECT ss.id AS section_id, ss.name AS section_name,
+               ssi.id AS item_id, ssi.product_id, p.base_unit_id,
+               COALESCE(NULLIF(TRIM(p.internal_name), ''), p.name) AS product_name,
+               (SELECT ssiu.unit_id FROM sheet_section_item_units ssiu
+                 WHERE ssiu.item_id = ssi.id ORDER BY ssiu.sort_order, ssiu.id LIMIT 1) AS unit_id
+        FROM sheet_sections ss
+        JOIN sheet_section_items ssi ON ssi.section_id = ss.id
+        JOIN products p ON p.id = ssi.product_id
+        WHERE ss.template_id = :id
+        ORDER BY ss.sort_order, ss.id, ssi.sort_order, ssi.id
+    """), {'id': template_id}).mappings().all()
+    locs = conn.execute(text("""
+        SELECT stl.location_id, stl.days, stl.repeat_every, stl.start_date,
+               COALESCE(l.location_name, stl.location_id) AS location_name, l.abbreviation
+        FROM sheet_template_locations stl
+        LEFT JOIN locations l ON l.store_guid::text = stl.location_id
+        WHERE stl.template_id = :id
+          AND (CAST(:loc AS text) IS NULL OR stl.location_id = :loc)
+        ORDER BY COALESCE(l.location_name, stl.location_id)
+    """), {'id': template_id, 'loc': location_id}).mappings().all()
+
+    pids = sorted({r['product_id'] for r in lines})
+    loc_ids = [l['location_id'] for l in locs]
+    pars, own, active = {}, {}, {}
+    if pids and loc_ids:
+        for r in conn.execute(text("""
+            SELECT product_id, location_id, day_of_week,
+                   override_qty, override_unit_id, recommended_qty, recommended_unit_id
+            FROM product_par_levels
+            WHERE product_id = ANY(:pids) AND location_id = ANY(:locs)
+        """), {'pids': pids, 'locs': loc_ids}).mappings():
+            pars[(r['product_id'], r['location_id'], r['day_of_week'])] = r
+        for r in conn.execute(text("""
+            SELECT lvi.location_id, lvi.product_id, vi.vendor_code, vi.packaging,
+                   (COALESCE(v.is_commissary, FALSE) OR v.name ILIKE '%commissary%') AS is_commissary
+            FROM location_vendor_items lvi
+            JOIN vendor_items vi ON vi.id = lvi.vendor_item_id
+            LEFT JOIN vendors v ON v.id = vi.vendor_id
+            WHERE lvi.location_id = ANY(:locs) AND lvi.product_id = ANY(:pids)
+        """), {'pids': pids, 'locs': loc_ids}).mappings():
+            own[(r['location_id'], r['product_id'])] = r
+    if pids:
+        for r in conn.execute(text("""
+            SELECT DISTINCT ON (vi.product_id) vi.product_id, vi.vendor_code, vi.packaging,
+                   (COALESCE(v.is_commissary, FALSE) OR v.name ILIKE '%commissary%') AS is_commissary
+            FROM vendor_items vi LEFT JOIN vendors v ON v.id = vi.vendor_id
+            WHERE vi.active AND vi.product_id = ANY(:pids)
+            ORDER BY vi.product_id, vi.id DESC
+        """), {'pids': pids}).mappings():
+            active[r['product_id']] = r
+
+    unit_ids = {r['unit_id'] for r in lines if r['unit_id']}
+    for p in pars.values():
+        unit_ids.update(u for u in (p['override_unit_id'], p['recommended_unit_id']) if u)
+    base_ids = {r['base_unit_id'] for r in lines if r['base_unit_id']}
+    conv = load_conversion_map(conn, pids, list(unit_ids), list(base_ids)) if pids else {}
+    unit_names = {}
+    if unit_ids:
+        for r in conn.execute(text("SELECT id, name FROM units WHERE id = ANY(:ids)"),
+                              {'ids': list(unit_ids)}):
+            unit_names[r.id] = r.name
+
+    def par_text(line, loc_id, d):
+        p = pars.get((line['product_id'], loc_id, d)) if d is not None else None
+        p = p or pars.get((line['product_id'], loc_id, None))
+        if not p:
+            return ''
+        if p['override_qty'] is not None:
+            qty, unit = p['override_qty'], p['override_unit_id']
+        else:
+            qty, unit = p['recommended_qty'], p['recommended_unit_id']
+        if qty is None:
+            return ''
+        if not unit or unit == line['unit_id']:
+            return _fmt_qty(qty)
+        f_par = base_factor(conv, unit, line['base_unit_id'], line['product_id'])
+        f_cnt = base_factor(conv, line['unit_id'], line['base_unit_id'], line['product_id'])
+        if f_par and f_cnt:
+            return _fmt_qty(float(qty) * f_par / f_cnt)
+        return f"{_fmt_qty(qty)} {unit_names.get(unit, '')}".strip()
+
+    def rows_for(loc_id, d):
+        rows, last, coded = [], None, 0
+        for line in lines:
+            if line['section_id'] != last:
+                rows.append({'kind': 'section', 'name': line['section_name'] or ''})
+                last = line['section_id']
+            vi = own.get((loc_id, line['product_id'])) or active.get(line['product_id'])
+            code = pack = ''
+            if vi and not vi['is_commissary']:
+                code, pack = (vi['vendor_code'] or ''), (vi['packaging'] or '')
+                coded += 1 if code else 0
+            rows.append({'kind': 'item', 'name': line['product_name'],
+                         'unit': unit_names.get(line['unit_id'], ''),
+                         'par': par_text(line, loc_id, d), 'pack': pack, 'code': code})
+        # PACK / CODE columns for vendor sheets: most lines ordered from an outside vendor
+        return rows, bool(lines) and coded * 2 >= len(lines)
+
+    pages = []
+    for l in locs:
+        days = _days_list(l['days'])
+        if l['repeat_every'] and l['start_date']:
+            sd = l['start_date'] if isinstance(l['start_date'], date) else date.fromisoformat(str(l['start_date'])[:10])
+            wd = (sd.weekday() + 1) % 7
+            sched = [(wd, f"every {l['repeat_every']} days from {sd.month}/{sd.day}")]
+        elif days:
+            sched = [(d, None) for d in days]
+        else:
+            sched = [(None, 'no count days set')]
+        for d, note in sched:
+            if day is not None and d != day:
+                continue
+            rows, has_code = rows_for(l['location_id'], d)
+            pages.append({
+                'location_name': l['location_name'], 'abbreviation': l['abbreviation'],
+                'day_label': DAY_ABBR[d] if d is not None else '',
+                'day_name': DAY_FULL[d] if d is not None else '', 'schedule_note': note,
+                'show_codes': has_code, 'rows': rows,
+            })
+    now = datetime.now(ZoneInfo(os.environ.get('STORE_TIMEZONE', 'America/New_York')))
+    return {'template_name': tmpl['name'], 'pages': pages,
+            'printed_at': f'{now.month}/{now.day}/{now.year % 100:02d}'}
+
+
+@bp.route('/sheet-templates/<int:template_id>/print', methods=['GET'])
+@staff_required
+def print_sheet_template(template_id):
+    """The template as printable count sheets (PDF), a page per store and count day."""
+    roles = g.user.get('roles', [])
+    location_id = request.args.get('location_id') or None
+    day = request.args.get('day')
+    day = int(day) if day not in (None, '') and str(day).isdigit() and 0 <= int(day) <= 6 else None
+    with get_engine().connect() as conn:
+        if 'admin' not in roles:
+            own_loc = _get_user_location(conn)
+            if not own_loc:
+                return jsonify({'error': 'No store for this login'}), 403
+            location_id = own_loc
+        data = _print_data(conn, template_id, location_id, day)
+    if data is None:
+        return jsonify({'error': 'Template not found'}), 404
+    from features.order_sheets.order_sheet_print_pdf import build_template_print_pdf
+    pdf = build_template_print_pdf(data)
+    name = ''.join(ch if ch.isalnum() else '-' for ch in data['template_name']).strip('-').lower()
+    return send_file(io.BytesIO(pdf), mimetype='application/pdf', as_attachment=False,
+                     download_name=f'{name or "template"}.pdf')
 
 
 @bp.route('/sheet-templates/<int:template_id>/duplicate', methods=['POST'])

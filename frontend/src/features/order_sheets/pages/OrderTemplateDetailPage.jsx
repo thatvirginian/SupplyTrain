@@ -89,6 +89,7 @@ export default function OrderTemplateDetailPage() {
   const [saving,          setSaving]          = useState(false)
   const [saved,           setSaved]           = useState(false)
   const [editing,         setEditing]         = useState(false)
+  const [showPrint,       setShowPrint]       = useState(false)   // Print menu: all stores or one
   const [editForm,        setEditForm]        = useState({})
   const [orderDirty,      setOrderDirty]      = useState(false)
   const [savingOrder,     setSavingOrder]     = useState(false)
@@ -472,6 +473,35 @@ export default function OrderTemplateDetailPage() {
               <button className="btn btn-secondary" onClick={() => setShowLocations(!showLocations)}>
                 Locations ({template.locations?.length || 0})
               </button>
+              <div className="print-menu-wrap">
+                <button className="btn btn-secondary" onClick={() => setShowPrint(v => !v)}
+                  disabled={!template.locations?.length}
+                  title={template.locations?.length ? 'Print count sheets with each store\'s pars'
+                                                    : 'Assign a store first'}>
+                  🖨 Print
+                </button>
+                {showPrint && (
+                  <>
+                    <div className="print-menu-backdrop" onClick={() => setShowPrint(false)} />
+                    <div className="print-menu">
+                      <button onClick={() => { setShowPrint(false); window.open(`/api/sheet-templates/${id}/print`, '_blank') }}>
+                        All stores
+                        <span>a page per store and count day</span>
+                      </button>
+                      {[...(template.locations || [])]
+                        .sort((a, b) => (a.location_name || '').localeCompare(b.location_name || ''))
+                        .map(l => (
+                          <button key={l.location_id} onClick={() => {
+                            setShowPrint(false)
+                            window.open(`/api/sheet-templates/${id}/print?location_id=${encodeURIComponent(l.location_id)}`, '_blank')
+                          }}>
+                            {l.location_name}
+                          </button>
+                        ))}
+                    </div>
+                  </>
+                )}
+              </div>
               <button className="btn btn-secondary" onClick={() => setEditing(true)}>Edit</button>
               <button className="btn btn-secondary"
                 onClick={handleDuplicate} disabled={duplicating}>

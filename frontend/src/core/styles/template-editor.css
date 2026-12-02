@@ -430,3 +430,52 @@
   background:    var(--bg-raised);
   border:        1px solid var(--border);
 }
+
+/* ── Template detail: Print menu (all stores or one store) ───────────────── */
+.print-menu-wrap {
+  position: relative;
+}
+.print-menu-backdrop {
+  position: fixed;
+  inset:    0;
+  z-index:  40;
+}
+.print-menu {
+  position:      absolute;
+  right:         0;
+  top:           calc(100% + 4px);
+  z-index:       41;
+  min-width:     220px;
+  max-height:    60vh;
+  overflow-y:    auto;
+  background:    var(--bg-surface);
+  border:        1px solid var(--border);
+  border-radius: var(--radius-md);
+  box-shadow:    0 6px 20px rgba(0, 0, 0, 0.18);
+  padding:       0.25rem;
+  display:       flex;
+  flex-direction: column;
+}
+.print-menu button {
+  text-align:    left;
+  background:    none;
+  border:        0;
+  border-radius: var(--radius-sm);
+  padding:       0.45rem 0.6rem;
+  font-size:     0.8rem;
+  color:         var(--text-primary);
+  cursor:        pointer;
+}
+.print-menu button:hover {
+  background: var(--bg-raised);
+}
+.print-menu button span {
+  display:   block;
+  font-size: 0.7rem;
+  color:     var(--text-muted);
+}
+.print-menu button:first-child {
+  border-bottom: 1px solid var(--border);
+  border-radius: var(--radius-sm) var(--radius-sm) 0 0;
+  margin-bottom: 0.2rem;
+}
