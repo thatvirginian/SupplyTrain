@@ -378,3 +378,55 @@
   padding:         0.35rem 0;
 }
 .location-row .location-name { font-size: 0.88rem; }
+
+/* ── Template list: store / day chips on each card ────────────────────────── */
+.template-stores {
+  display:    flex;
+  flex-wrap:  wrap;
+  gap:        0.3rem;
+  margin-top: 0.6rem;
+}
+.template-store-chip {
+  font-size:     0.7rem;
+  line-height:   1.2;
+  padding:       0.15rem 0.45rem;
+  border:        1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background:    var(--bg-raised);
+  color:         var(--text-secondary);
+  white-space:   nowrap;
+}
+.template-store-chip strong {
+  color:       var(--text-primary);
+  font-weight: 600;
+}
+
+/* ── Template list: "By store" groups ─────────────────────────────────────── */
+.template-groups {
+  display:        flex;
+  flex-direction: column;
+  gap:            1.5rem;
+}
+.template-group-title {
+  display:       flex;
+  align-items:   center;
+  gap:           0.5rem;
+  font-size:     0.85rem;
+  font-weight:   600;
+  color:         var(--text-primary);
+  margin:        0 0 0.6rem 0;
+  padding-bottom: 0.35rem;
+  border-bottom: 1px solid var(--border);
+}
+.template-group-title span {
+  font-weight: 400;
+  color:       var(--text-muted);
+}
+.template-group-title .template-group-count {
+  margin-left:   auto;
+  font-size:     0.7rem;
+  padding:       0.05rem 0.45rem;
+  border-radius: 999px;
+  background:    var(--bg-raised);
+  border:        1px solid var(--border);
+}

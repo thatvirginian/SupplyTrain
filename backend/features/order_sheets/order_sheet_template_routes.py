@@ -114,17 +114,32 @@ def list_sheet_templates():
 
     with get_engine().connect() as conn:
         if is_admin and not location_id:
+            # locations: one entry per assigned store (abbreviation, days or repeat), for the
+            # list page's store / day filters, sorting and chips
             rows = conn.execute(text(f"""
                 SELECT
-                    st.id, st.name, st.notes, st.active,
-                    st.created_by, st.created_at,
-                    COUNT(DISTINCT stl.location_id) AS location_count,
-                    COUNT(DISTINCT ss.id)            AS section_count
+                    st.id, st.name, st.notes, st.active, st.is_commissary,
+                    st.created_by, st.created_at, st.updated_at,
+                    (SELECT COUNT(*) FROM sheet_template_locations x WHERE x.template_id = st.id) AS location_count,
+                    (SELECT COUNT(*) FROM sheet_sections x WHERE x.template_id = st.id)          AS section_count,
+                    (SELECT COUNT(*) FROM sheet_sections x
+                       JOIN sheet_section_items i ON i.section_id = x.id
+                      WHERE x.template_id = st.id)                                               AS item_count,
+                    COALESCE((
+                        SELECT json_agg(json_build_object(
+                                   'location_id',   stl.location_id,
+                                   'abbreviation',  l.abbreviation,
+                                   'location_name', COALESCE(l.location_name, stl.location_id),
+                                   'days',          stl.days,
+                                   'repeat_every',  stl.repeat_every,
+                                   'start_date',    stl.start_date
+                               ) ORDER BY COALESCE(l.abbreviation, l.location_name, stl.location_id))
+                        FROM sheet_template_locations stl
+                        LEFT JOIN locations l ON l.store_guid::text = stl.location_id
+                        WHERE stl.template_id = st.id
+                    ), '[]'::json) AS locations
                 FROM sheet_templates st
-                LEFT JOIN sheet_template_locations stl ON stl.template_id = st.id
-                LEFT JOIN sheet_sections ss            ON ss.template_id  = st.id
                 {active_filter}
-                GROUP BY st.id
                 ORDER BY st.name
             """)).mappings().all()
         else:
