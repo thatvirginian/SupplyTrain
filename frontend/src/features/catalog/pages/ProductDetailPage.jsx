@@ -4,6 +4,7 @@ import axios from 'axios'
 import '../../../core/styles/shared-ui.css'
 import './ProductDetailPage.css'
 import ProductQcCard from '../components/ProductQcCard.jsx'
+import ProductParLevelsModal from '../components/ProductParLevelsModal.jsx'
 
 export default function ProductDetailPage() {
   const { id }   = useParams()
@@ -21,6 +22,9 @@ export default function ProductDetailPage() {
 
   // Edit mode
   const [editing,  setEditing]  = useState(false)
+
+  // Par levels popup (all locations × days for this product)
+  const [showPars, setShowPars] = useState(false)
   const [editForm, setEditForm] = useState({})
 
   // Unit conversion modal
@@ -412,6 +416,13 @@ export default function ProductDetailPage() {
             )}
           </div>
 
+          {/* Par levels: opens the locations × days popup */}
+          <div>
+            <button className="btn btn-secondary" onClick={() => setShowPars(true)}>
+              Par Levels
+            </button>
+          </div>
+
           {/* Used in recipes */}
           {product.used_in_recipes?.length > 0 && (
             <div className="card">
@@ -619,6 +630,10 @@ export default function ProductDetailPage() {
 
         </div>
       </div>
+
+      {showPars && (
+        <ProductParLevelsModal productId={id} onClose={() => setShowPars(false)} />
+      )}
 
       {/* ── Add Unit Conversion Modal ── */}
       {showUnitModal && (

@@ -7,6 +7,7 @@
 #   GET   /api/par-levels                              list_par_levels
 #   POST  /api/par-levels                              upsert_par_level
 #   POST  /api/par-levels/<int:par_id>/clear-override  clear_par_override
+#   GET   /api/par-levels/product/<int:product_id>     list_product_par_levels (admin; Product page)
 # =============================================================================
 
 from flask import Blueprint, jsonify, request, g
@@ -14,9 +15,10 @@ from sqlalchemy import text
 import logging
 
 from core.auth import (
-    manage_required, store_required, _get_user_location,
+    admin_required, manage_required, store_required, _get_user_location,
 )
 from core.database import get_engine
+from core.units import load_unit_choices
 
 logger = logging.getLogger(__name__)
 
@@ -184,9 +186,17 @@ def upsert_par_level():
 @bp.route('/par-levels/<int:par_id>/clear-override', methods=['POST'])
 @manage_required
 def clear_par_override(par_id):
-    """Clear user override — falls back to model recommended par."""
+    """Clear user override — falls back to model recommended par.
+    A row with no recommended par is deleted instead, so a cleared weekday
+    falls back to the location's Default par (a row of NULLs would not)."""
     try:
         with get_engine().begin() as conn:
+            deleted = conn.execute(text("""
+                DELETE FROM product_par_levels
+                WHERE id = :id AND recommended_qty IS NULL
+            """), {'id': par_id}).rowcount
+            if deleted:
+                return jsonify({'status': 'ok', 'deleted': True})
             conn.execute(text("""
                 UPDATE product_par_levels SET
                     override_qty     = NULL,
@@ -200,3 +210,52 @@ def clear_par_override(par_id):
     except Exception as e:
         logger.error(f'clear_par_override: {e}')
         return jsonify({'error': str(e)}), 500
+
+
+@bp.route('/par-levels/product/<int:product_id>', methods=['GET'])
+@admin_required
+def list_product_par_levels(product_id):
+    """Every location's par rows for ONE product (the Product page's Par Levels
+    grid), plus the units a par may be set in for this product."""
+    with get_engine().connect() as conn:
+        product = conn.execute(text("""
+            SELECT p.id, p.name, p.base_unit_id, u.name AS base_unit
+            FROM products p JOIN units u ON u.id = p.base_unit_id
+            WHERE p.id = :id
+        """), {'id': product_id}).mappings().fetchone()
+        if not product:
+            return jsonify({'error': 'Product not found'}), 404
+
+        locations = conn.execute(text("""
+            SELECT store_guid::text AS location_id, location_name
+            FROM locations
+            ORDER BY location_name
+        """)).mappings().all()
+
+        rows = conn.execute(text("""
+            SELECT
+                ppl.id,
+                ppl.location_id,
+                ppl.day_of_week,
+                ppl.recommended_qty,
+                ppl.override_qty,
+                ppl.override_by,
+                ppl.override_at,
+                COALESCE(ppl.override_qty, ppl.recommended_qty)            AS par_qty,
+                COALESCE(ppl.override_unit_id, ppl.recommended_unit_id)    AS unit_id,
+                COALESCE(ou.name, ru.name)                                 AS unit_name
+            FROM product_par_levels ppl
+            LEFT JOIN units ru ON ppl.recommended_unit_id = ru.id
+            LEFT JOIN units ou ON ppl.override_unit_id    = ou.id
+            WHERE ppl.product_id = :id
+            ORDER BY ppl.location_id, ppl.day_of_week NULLS FIRST
+        """), {'id': product_id}).mappings().all()
+
+        units = load_unit_choices(conn, [product_id]).get(product_id, [])
+
+    return jsonify({
+        'product':   dict(product),
+        'units':     units,
+        'locations': [dict(l) for l in locations],
+        'pars':      [dict(r) for r in rows],
+    })
