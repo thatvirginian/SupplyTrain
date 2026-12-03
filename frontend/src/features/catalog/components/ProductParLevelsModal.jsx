@@ -11,6 +11,8 @@ import '../../par_levels/pages/ParLevelsPage.css'
 //
 // A weekday with no row of its own uses the location's Default par; those
 // cells are shown greyed as "default" and clicking one sets a weekday par.
+// Under each location name: the vendor (item code) and its order unit
+// that location orders this product from.
 
 const DAYS = [
   { value: null, label: 'Default' },
@@ -228,6 +230,22 @@ export default function ProductParLevelsModal({ productId, onClose }) {
                     <tr key={loc.location_id}>
                       <td className="par-product-cell">
                         <span className="par-product-name">{loc.location_name}</span>
+                        {loc.vendor_name ? (
+                          <span title={loc.vendor_is_location_specific
+                              ? 'Vendor item assigned to this location'
+                              : "Product's active vendor item (no location assignment)"}>
+                            <span className="par-product-unit">
+                              {loc.vendor_name}{loc.vendor_code && ` (${loc.vendor_code})`}
+                            </span>
+                            {loc.vendor_unit && (
+                              <span className="par-product-unit">{loc.vendor_unit}</span>
+                            )}
+                          </span>
+                        ) : (
+                          <span className="par-product-unit" style={{ color: 'var(--warning)' }}>
+                            no vendor item
+                          </span>
+                        )}
                       </td>
                       {DAYS.map(d => (
                         <td key={d.label} className="par-day-cell">{renderCell(loc, d)}</td>

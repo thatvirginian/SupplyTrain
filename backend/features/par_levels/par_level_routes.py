@@ -226,11 +226,30 @@ def list_product_par_levels(product_id):
         if not product:
             return jsonify({'error': 'Product not found'}), 404
 
+        # Each location's vendor item, resolved the same way order sheets do
+        # on submit (order_sheet_routes.submit_sheet): the location's own
+        # assignment (location_vendor_items) if it has one, else the product's
+        # active vendor item.
         locations = conn.execute(text("""
-            SELECT store_guid::text AS location_id, location_name
-            FROM locations
-            ORDER BY location_name
-        """)).mappings().all()
+            SELECT
+                l.store_guid::text AS location_id,
+                l.location_name,
+                (lvi.id IS NOT NULL)                              AS vendor_is_location_specific,
+                COALESCE(lv.name,           gv.name)              AS vendor_name,
+                COALESCE(lvi_vi.vendor_code, vi_g.vendor_code)    AS vendor_code,
+                COALESCE(lou.name,          gou.name)             AS vendor_unit
+            FROM locations l
+            LEFT JOIN location_vendor_items lvi
+                ON lvi.location_id = l.store_guid::text AND lvi.product_id = :id
+            LEFT JOIN vendor_items lvi_vi ON lvi.vendor_item_id   = lvi_vi.id
+            LEFT JOIN vendors lv          ON lvi_vi.vendor_id     = lv.id
+            LEFT JOIN units lou           ON lvi_vi.order_unit_id = lou.id
+            LEFT JOIN vendor_items vi_g
+                ON vi_g.product_id = :id AND vi_g.active = TRUE
+            LEFT JOIN vendors gv          ON vi_g.vendor_id       = gv.id
+            LEFT JOIN units gou           ON vi_g.order_unit_id   = gou.id
+            ORDER BY l.location_name
+        """), {'id': product_id}).mappings().all()
 
         rows = conn.execute(text("""
             SELECT
