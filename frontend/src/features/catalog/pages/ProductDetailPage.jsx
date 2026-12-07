@@ -4,7 +4,6 @@ import axios from 'axios'
 import '../../../core/styles/shared-ui.css'
 import './ProductDetailPage.css'
 import ProductQcCard from '../components/ProductQcCard.jsx'
-import ProductParLevelsModal from '../components/ProductParLevelsModal.jsx'
 
 export default function ProductDetailPage() {
   const { id }   = useParams()
@@ -22,9 +21,6 @@ export default function ProductDetailPage() {
 
   // Edit mode
   const [editing,  setEditing]  = useState(false)
-
-  // Par levels popup (all locations × days for this product)
-  const [showPars, setShowPars] = useState(false)
   const [editForm, setEditForm] = useState({})
 
   // Unit conversion modal
@@ -62,7 +58,7 @@ export default function ProductDetailPage() {
 
   const fetchCategories = useCallback(async () => {
     try {
-      const res = await axios.get('/api/categories')
+      const res = await axios.get('/api/categories', { params: { include_inactive: true } })
       setCategories(res.data)
     } catch (e) {
       console.error('Failed to load categories', e)
@@ -71,7 +67,8 @@ export default function ProductDetailPage() {
 
   const fetchUnits = useCallback(async () => {
     try {
-      const res = await axios.get('/api/units')
+      // include inactive so a product's current unit still shows; dropdowns offer active + current
+      const res = await axios.get('/api/units', { params: { include_inactive: true } })
       setUnits(res.data)
     } catch (e) {
       console.error('Failed to load units', e)
@@ -289,8 +286,8 @@ export default function ProductDetailPage() {
                     <select className="input" value={editForm.category_id}
                       onChange={e => setEditForm(f => ({ ...f, category_id: e.target.value }))}>
                       <option value="">No category</option>
-                      {categories.map(c => (
-                        <option key={c.id} value={c.id}>{c.name}</option>
+                      {categories.filter(c => c.active || String(c.id) === String(editForm.category_id)).map(c => (
+                        <option key={c.id} value={c.id}>{c.name}{c.active ? '' : ' (inactive)'}</option>
                       ))}
                     </select>
                   </div>
@@ -299,8 +296,8 @@ export default function ProductDetailPage() {
                     <select className="input" value={editForm.base_unit_id}
                       onChange={e => setEditForm(f => ({ ...f, base_unit_id: e.target.value }))}>
                       <option value="">Select unit...</option>
-                      {units.map(u => (
-                        <option key={u.id} value={u.id}>{u.display} ({u.name})</option>
+                      {units.filter(u => u.active || String(u.id) === String(editForm.base_unit_id)).map(u => (
+                        <option key={u.id} value={u.id}>{u.display} ({u.name}){u.active ? '' : ' (inactive)'}</option>
                       ))}
                     </select>
                   </div>
@@ -414,13 +411,6 @@ export default function ProductDetailPage() {
                 </div>
               </div>
             )}
-          </div>
-
-          {/* Par levels: opens the locations × days popup */}
-          <div>
-            <button className="btn btn-secondary" onClick={() => setShowPars(true)}>
-              Par Levels
-            </button>
           </div>
 
           {/* Used in recipes */}
@@ -631,10 +621,6 @@ export default function ProductDetailPage() {
         </div>
       </div>
 
-      {showPars && (
-        <ProductParLevelsModal productId={id} onClose={() => setShowPars(false)} />
-      )}
-
       {/* ── Add Unit Conversion Modal ── */}
       {showUnitModal && (
         <div className="modal-overlay" onClick={() => setShowUnitModal(false)}>
@@ -658,7 +644,7 @@ export default function ProductDetailPage() {
                 >
                   <option value="">Select a unit...</option>
                   {units
-                    .filter(u => u.id !== product.base_unit_id)
+                    .filter(u => u.active && u.id !== product.base_unit_id)
                     .map(u => (
                       <option key={u.id} value={u.id}>{u.display} ({u.name})</option>
                     ))
@@ -769,8 +755,8 @@ export default function ProductDetailPage() {
                   <select className="input" value={vendorEditForm.order_unit_id}
                     onChange={e => setVendorEditForm(f => ({ ...f, order_unit_id: e.target.value }))}>
                     <option value="">Select unit...</option>
-                    {units.map(u => (
-                      <option key={u.id} value={String(u.id)}>{u.display} ({u.name})</option>
+                    {units.filter(u => u.active || String(u.id) === String(vendorEditForm.order_unit_id)).map(u => (
+                      <option key={u.id} value={String(u.id)}>{u.display} ({u.name}){u.active ? '' : ' (inactive)'}</option>
                     ))}
                   </select>
                 </div>

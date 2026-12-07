@@ -1047,15 +1047,20 @@ def submit_sheet(submission_id):
                     MAX(se.base_unit_id)    AS base_unit_id,
                     p.name                  AS product_name,
                     COALESCE(p.order_rounding_threshold, 0.5) AS order_rounding_threshold,
-                    COALESCE(lvi_vi.id,            vi_g.id)            AS vendor_item_id,
-                    COALESCE(lvi_vi.vendor_code,   vi_g.vendor_code)   AS vendor_code,
-                    COALESCE(lvi_vi.order_unit_id, vi_g.order_unit_id) AS order_unit_id,
-                    COALESCE(lvi_vi.order_quantity,vi_g.order_quantity) AS vendor_qty_per_unit,
-                    COALESCE(lvi_vi.price,         vi_g.price)         AS price,
-                    COALESCE(lvi_v.id,             vi_g_v.id)          AS vendor_id,
-                    COALESCE(lvi_v.name,           vi_g_v.name)        AS vendor_name,
-                    COALESCE(lvi_v.is_commissary,  vi_g_v.is_commissary, FALSE) AS is_commissary,
-                    COALESCE(ou_l.name,            ou_g.name)          AS order_unit
+                    -- Every field comes from ONE vendor item: the store's own
+                    -- (location_vendor_items) when it has one, else the active
+                    -- item. Mixing the two gave lines with one item's code and
+                    -- another item's unit, price or vendor.
+                    CASE WHEN lvi_vi.id IS NOT NULL THEN lvi_vi.id             ELSE vi_g.id             END AS vendor_item_id,
+                    CASE WHEN lvi_vi.id IS NOT NULL THEN lvi_vi.vendor_code    ELSE vi_g.vendor_code    END AS vendor_code,
+                    CASE WHEN lvi_vi.id IS NOT NULL THEN lvi_vi.order_unit_id  ELSE vi_g.order_unit_id  END AS order_unit_id,
+                    CASE WHEN lvi_vi.id IS NOT NULL THEN lvi_vi.order_quantity ELSE vi_g.order_quantity END AS vendor_qty_per_unit,
+                    CASE WHEN lvi_vi.id IS NOT NULL THEN lvi_vi.price          ELSE vi_g.price          END AS price,
+                    CASE WHEN lvi_vi.id IS NOT NULL THEN lvi_v.id              ELSE vi_g_v.id           END AS vendor_id,
+                    CASE WHEN lvi_vi.id IS NOT NULL THEN lvi_v.name            ELSE vi_g_v.name         END AS vendor_name,
+                    COALESCE(CASE WHEN lvi_vi.id IS NOT NULL THEN lvi_v.is_commissary
+                                  ELSE vi_g_v.is_commissary END, FALSE)        AS is_commissary,
+                    CASE WHEN lvi_vi.id IS NOT NULL THEN ou_l.name             ELSE ou_g.name           END AS order_unit
                 FROM sheet_entries se
                 JOIN products p ON se.product_id = p.id
                 LEFT JOIN location_vendor_items lvi
@@ -1063,8 +1068,14 @@ def submit_sheet(submission_id):
                 LEFT JOIN vendor_items lvi_vi ON lvi.vendor_item_id  = lvi_vi.id
                 LEFT JOIN vendors lvi_v       ON lvi_vi.vendor_id    = lvi_v.id
                 LEFT JOIN units ou_l          ON lvi_vi.order_unit_id = ou_l.id
-                LEFT JOIN vendor_items vi_g
-                    ON vi_g.product_id = p.id AND vi_g.active = TRUE
+                -- One active item per product (lowest id), so a product with
+                -- two active items can't give two rows.
+                LEFT JOIN LATERAL (
+                    SELECT * FROM vendor_items v
+                    WHERE v.product_id = p.id AND v.active = TRUE
+                    ORDER BY v.id
+                    LIMIT 1
+                ) vi_g ON lvi_vi.id IS NULL
                 LEFT JOIN vendors vi_g_v ON vi_g.vendor_id     = vi_g_v.id
                 LEFT JOIN units ou_g     ON vi_g.order_unit_id = ou_g.id
                 WHERE se.submission_id = :id
@@ -1076,6 +1087,21 @@ def submit_sheet(submission_id):
             """), {'id': submission_id, 'location_id': sub['location_id']}).mappings().all()
             logger.info(f'submit_sheet [{submission_id}] entries query: {time.time()-t0:.2f}s')
             t1 = time.time()
+
+            # A purchase order line needs a vendor code. Stop before anything
+            # is written and name the items, rather than failing on insert.
+            missing_codes = sorted(
+                f"{e['product_name']} ({e['vendor_name']})"
+                for e in entries
+                if e['vendor_item_id'] and not (e['vendor_code'] or '').strip()
+            )
+            if missing_codes:
+                return jsonify({
+                    'error': 'These items have no vendor code, so the order '
+                             'cannot be made. Add a code to each vendor item, '
+                             'then submit again: ' + '; '.join(missing_codes),
+                    'missing_vendor_codes': missing_codes,
+                }), 400
 
             # Build lookup dicts — keyed by product_id for O(1) access later
             entries_by_product = {e['product_id']: e for e in entries}

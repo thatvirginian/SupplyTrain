@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import axios from 'axios'
 import { useDebounce } from '../../../core/hooks/useDebounce'
 import '../../../core/styles/shared-ui.css'
@@ -17,8 +17,10 @@ export default function VendorItemsPage() {
 
   // Filters
   const [search,    setSearch]    = useState('')
-  const [vendorId,  setVendorId]  = useState('')
-  const [linked,    setLinked]    = useState('false')   // default: unlinked
+  // ?vendor_id= (link from Admin → Vendors) opens that vendor's items, linked or not
+  const [searchParams] = useSearchParams()
+  const [vendorId,  setVendorId]  = useState(searchParams.get('vendor_id') || '')
+  const [linked,    setLinked]    = useState(searchParams.get('vendor_id') ? '' : 'false')   // default: unlinked
   const [hasCode,   setHasCode]   = useState('')
   const [status,    setStatus]    = useState('')        // '' = active + unlinked, 'inactive', 'all'
 
@@ -92,7 +94,8 @@ export default function VendorItemsPage() {
 
   const fetchUnits = useCallback(async () => {
     try {
-      const res = await axios.get('/api/units')
+      // include inactive so an item's current unit still shows; dropdowns offer active + current
+      const res = await axios.get('/api/units', { params: { include_inactive: true } })
       setUnits(res.data)
     } catch (e) {
       console.error('Failed to load units', e)
@@ -420,7 +423,7 @@ export default function VendorItemsPage() {
                   <select className="input" value={createForm.order_unit_id}
                     onChange={e => setCreateForm(f => ({ ...f, order_unit_id: e.target.value }))}>
                     <option value="">Select unit...</option>
-                    {units.map(u => (
+                    {units.filter(u => u.active).map(u => (
                       <option key={u.id} value={u.id}>{u.display} ({u.name})</option>
                     ))}
                   </select>
@@ -529,8 +532,8 @@ export default function VendorItemsPage() {
                   <select className="input" value={editForm.order_unit_id}
                     onChange={e => setEditForm(f => ({ ...f, order_unit_id: e.target.value }))}>
                     <option value="">Select unit...</option>
-                    {units.map(u => (
-                      <option key={u.id} value={u.id}>{u.display} ({u.name})</option>
+                    {units.filter(u => u.active || String(u.id) === String(editForm.order_unit_id)).map(u => (
+                      <option key={u.id} value={u.id}>{u.display} ({u.name}){u.active ? '' : ' (inactive)'}</option>
                     ))}
                   </select>
                 </div>

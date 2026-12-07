@@ -1,5 +1,5 @@
-import { useState, useEffect } from 'react'
-import { Outlet, NavLink } from 'react-router-dom'
+import { useState, useEffect, useRef, Children, isValidElement, cloneElement } from 'react'
+import { Outlet, NavLink, useLocation } from 'react-router-dom'
 import { useAuth } from '../auth/AuthContext.js'
 import './Layout.css'
 import { OperatorProvider, OperatorBar } from '../operators/OperatorContext.jsx'
@@ -16,6 +16,111 @@ function NavItem({ to, label, icon, collapsed, end = false }) {
       <span className="nav-icon">{icon}</span>
       {!collapsed && <span className="nav-label">{label}</span>}
     </NavLink>
+  )
+}
+
+// True on phone-width screens, where the sidebar becomes the top bar
+// (same 768px breakpoint as Layout.css).
+function useIsPhone() {
+  const query = '(max-width: 768px)'
+  const [isPhone, setIsPhone] = useState(() => window.matchMedia(query).matches)
+  useEffect(() => {
+    const mq = window.matchMedia(query)
+    const onChange = () => setIsPhone(mq.matches)
+    mq.addEventListener('change', onChange)
+    return () => mq.removeEventListener('change', onChange)
+  }, [])
+  return isPhone
+}
+
+// Phones: the group is one item in the top bar; tapping it drops a menu of its
+// pages below the bar. Fixed position, because the bar scrolls sideways and
+// would clip anything hanging out of it.
+function NavGroupDropdown({ label, icon, collapsed, onChild, children }) {
+  const { pathname } = useLocation()
+  const buttonRef = useRef(null)
+  const menuRef   = useRef(null)
+  const [pos, setPos] = useState(null)        // {top, left} while open, null when closed
+
+  useEffect(() => { setPos(null) }, [pathname])   // picked a page: close
+
+  useEffect(() => {
+    if (!pos) return
+    const close = (e) => {
+      if (menuRef.current?.contains(e.target) || buttonRef.current?.contains(e.target)) return
+      setPos(null)
+    }
+    const closeNow = () => setPos(null)
+    document.addEventListener('mousedown', close)
+    document.addEventListener('touchstart', close)
+    window.addEventListener('resize', closeNow)
+    window.addEventListener('scroll', closeNow, true)   // incl. the top bar scrolling sideways
+    return () => {
+      document.removeEventListener('mousedown', close)
+      document.removeEventListener('touchstart', close)
+      window.removeEventListener('resize', closeNow)
+      window.removeEventListener('scroll', closeNow, true)
+    }
+  }, [pos])
+
+  const toggle = () => {
+    if (pos) return setPos(null)
+    const r = buttonRef.current.getBoundingClientRect()
+    const menuWidth = 220
+    setPos({ top: r.bottom + 6, left: Math.max(8, Math.min(r.left, window.innerWidth - menuWidth - 8)) })
+  }
+
+  return (
+    <>
+      <button type="button" ref={buttonRef}
+        className={`nav-item nav-group-header ${onChild ? 'nav-item--active' : ''}`}
+        onClick={toggle} aria-expanded={!!pos} aria-haspopup="menu">
+        <span className="nav-icon">{icon}</span>
+        {!collapsed && <span className="nav-label">{label}</span>}
+        <span className="nav-group-caret">▾</span>
+      </button>
+      {pos && (
+        <div className="nav-dropdown" ref={menuRef} role="menu" style={{ top: pos.top, left: pos.left }}>
+          {Children.map(children, c => isValidElement(c) ? cloneElement(c, { collapsed: false }) : c)}
+        </div>
+      )}
+    </>
+  )
+}
+
+// A fold-open group of nav items (e.g. Catalog).
+//   Sidebar:           header + indented pages. Opens by itself when you are on one of
+//                      its pages; otherwise click the header to open / close (remembered).
+//   Collapsed sidebar: no header; the pages show as plain icons.
+//   Phones:            one top-bar item that drops a menu of the pages.
+function NavGroup({ id, label, icon, collapsed, children, paths }) {
+  const { pathname } = useLocation()
+  const isPhone = useIsPhone()
+  const onChild = paths.some(p => pathname === p || pathname.startsWith(p + '/'))
+  const [open, setOpen] = useState(() => localStorage.getItem(`nav-group-${id}`) === 'true')
+
+  useEffect(() => {
+    localStorage.setItem(`nav-group-${id}`, open)
+  }, [id, open])
+
+  if (isPhone) {
+    return <NavGroupDropdown label={label} icon={icon} collapsed={collapsed} onChild={onChild}>{children}</NavGroupDropdown>
+  }
+  if (collapsed) return <>{children}</>
+
+  const isOpen = open || onChild
+  return (
+    <div className={`nav-group ${isOpen ? 'nav-group--open' : ''}`}>
+      <button type="button"
+        className={`nav-item nav-group-header ${onChild ? 'nav-group-header--current' : ''}`}
+        onClick={() => setOpen(!isOpen)}
+        aria-expanded={isOpen}>
+        <span className="nav-icon">{icon}</span>
+        <span className="nav-label">{label}</span>
+        <span className="nav-group-caret">{isOpen ? '▾' : '▸'}</span>
+      </button>
+      <div className="nav-group-items">{children}</div>
+    </div>
   )
 }
 
@@ -63,8 +168,14 @@ export default function Layout() {
             {!collapsed && <div className="nav-section-label">Admin</div>}
             <NavItem to="/dashboard"             label="Dashboard"       icon="◈" collapsed={collapsed} />
             <NavItem to="/sheet-templates"       label="Order Templates" icon="☰" collapsed={collapsed} />
-            <NavItem to="/products"              label="Products"        icon="⊞" collapsed={collapsed} />
-            <NavItem to="/vendor-items"          label="Vendor Items"    icon="⊟" collapsed={collapsed} />
+            <NavGroup id="catalog" label="Catalog" icon="◰" collapsed={collapsed}
+              paths={['/products', '/vendor-items', '/vendors', '/categories', '/units']}>
+              <NavItem to="/products"            label="Products"        icon="⊞" collapsed={collapsed} />
+              <NavItem to="/vendor-items"        label="Vendor Items"    icon="⊟" collapsed={collapsed} />
+              <NavItem to="/vendors"             label="Vendors"         icon="▣" collapsed={collapsed} />
+              <NavItem to="/categories"          label="Categories"      icon="◫" collapsed={collapsed} />
+              <NavItem to="/units"               label="Units"           icon="⚖" collapsed={collapsed} />
+            </NavGroup>
             <NavItem to="/mapping"               label="Toast Mapping"   icon="⇄" collapsed={collapsed} />
             <NavItem to="/par-levels"            label="Par Levels"      icon="⌆" collapsed={collapsed} />
             <NavItem to="/inventory-templates"   label="Inv Templates"   icon="⧈" collapsed={collapsed} />

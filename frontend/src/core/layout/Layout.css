@@ -448,6 +448,45 @@ select.input {
   font-size:       0.85rem;
 }
 
+/* ── Nav group (fold-open, e.g. Catalog) ──────────────────────────────────── */
+.nav-group-header {
+  width:      calc(100% - 1rem);
+  background: none;
+  border:     none;
+  cursor:     pointer;
+  font:       inherit;
+  text-align: left;
+}
+.nav-group-header--current       { font-weight: 500; }
+.nav-group-caret                 { margin-left: auto; font-size: 0.7rem; opacity: 0.7; }
+
+.nav-group-items                 { display: none; }
+.nav-group--open .nav-group-items {
+  display:      block;
+  margin:       2px 0 6px 1.55rem;
+  padding-left: 0.6rem;
+  border-left:  1px solid rgba(255, 255, 255, 0.15);
+}
+.nav-group-items .nav-item {
+  padding-top:    0.4rem;
+  padding-bottom: 0.4rem;
+  font-size:      0.8rem;
+  margin-left:    0;
+}
+
+/* Phones: the group's drop-down menu under the top bar */
+.nav-dropdown {
+  position:      fixed;
+  z-index:       200;
+  width:         220px;
+  padding:       0.35rem 0;
+  background:    var(--text-primary);
+  border:        1px solid rgba(255, 255, 255, 0.15);
+  border-radius: var(--radius-md);
+  box-shadow:    0 8px 24px rgba(15, 23, 42, 0.35);
+}
+.nav-dropdown .nav-item { padding: 0.65rem 1rem; white-space: nowrap; }
+
 /* ── Mobile ───────────────────────────────────────────────────────────────── */
 @media (max-width: 768px) {
   .sidebar {
@@ -474,6 +513,10 @@ select.input {
   }
 
   .nav-section-label { display: none; }
+
+  /* Nav group = one top-bar item that drops a menu (NavGroupDropdown) */
+  .nav-group-header { width: auto; }
+  .nav-group-caret  { margin-left: 0.15rem; }
 
   .nav-item {
     margin:  0;

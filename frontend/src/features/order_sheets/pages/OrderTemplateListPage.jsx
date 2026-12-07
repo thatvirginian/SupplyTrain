@@ -226,7 +226,7 @@ export default function OrderTemplateListPage() {
     <div className="page">
       <div className="page-header">
         <div>
-          <h1 className="page-title">Count Sheet Templates</h1>
+          <h1 className="page-title">Order Sheet Templates</h1>
           <p className="page-subtitle">
             {loading ? 'Loading…' : filtersOn
               ? `${sorted.length} of ${templates.length} templates`

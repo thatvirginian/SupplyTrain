@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import axios from 'axios'
 import { useDebounce } from '../../../core/hooks/useDebounce'
 import '../../../core/styles/shared-ui.css'
@@ -16,7 +16,8 @@ export default function ProductListPage() {
 
   // Filters
   const [search,       setSearch]       = useState('')
-  const [categoryId,   setCategoryId]   = useState('')
+  const [searchParams] = useSearchParams()   // ?category_id= (link from Admin → Categories)
+  const [categoryId,   setCategoryId]   = useState(searchParams.get('category_id') || '')
   const [productType,  setProductType]  = useState('')
   const [showInactive, setShowInactive] = useState(false)
 
@@ -40,7 +41,7 @@ export default function ProductListPage() {
   const fetchCategories = useCallback(async () => {
     try {
       const [catRes, unitRes] = await Promise.all([
-        axios.get('/api/categories'),
+        axios.get('/api/categories', { params: { include_inactive: true } }),
         axios.get('/api/units'),
       ])
       setCategories(catRes.data)
@@ -147,7 +148,7 @@ export default function ProductListPage() {
           onChange={e => setCategoryId(e.target.value)}
         >
           <option value="">All Categories</option>
-          {categories.map(c => (
+          {categories.filter(c => c.active || String(c.id) === String(categoryId)).map(c => (
             <option key={c.id} value={c.id}>{c.name}</option>
           ))}
         </select>
@@ -340,7 +341,7 @@ export default function ProductListPage() {
                   onChange={e => setNewProduct(p => ({ ...p, category_id: e.target.value }))}
                 >
                   <option value="">Select category...</option>
-                  {categories.map(c => (
+                  {categories.filter(c => c.active).map(c => (
                     <option key={c.id} value={c.id}>{c.name}</option>
                   ))}
                 </select>
