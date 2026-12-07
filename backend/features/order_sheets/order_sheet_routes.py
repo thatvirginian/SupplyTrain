@@ -15,6 +15,7 @@
 #   POST    /api/sheet-submissions/<int:submission_id>/submit         submit_sheet
 # =============================================================================
 
+import math
 from flask import Blueprint, jsonify, request, g
 from sqlalchemy import text
 import logging
@@ -37,6 +38,48 @@ bp = Blueprint('order_sheet_routes', __name__, url_prefix='/api')
 # =============================================================================
 # Sheet Submissions — list / create
 # =============================================================================
+
+def _round_order(raw_qty, threshold):
+    """Whole order units: round up when the fraction is at least the
+    threshold, else down; at least 1 when anything is short.
+    The same rule as the order sheet's preview (OrderSheetPage.jsx)."""
+    raw_qty = round(float(raw_qty), 6)      # 2.9999999 is 3, not 2 + 0.9999999
+    if raw_qty <= 0:
+        return 0
+    whole = math.floor(raw_qty)
+    frac  = raw_qty - whole
+    qty   = whole + 1 if frac >= float(threshold) - 1e-9 else whole
+    return max(1, qty)
+
+
+def _base_factors(conn, product_ids):
+    """Returns to_base(product_id, unit_id, base_unit_id): how many base units
+    one of unit_id is, from unit_conversions (product's own first, then
+    global; either direction), or None when there is no conversion."""
+    rows = conn.execute(text("""
+        SELECT uc.conversion, uc.from_unit_id, uc.to_unit_id, uc.product_id
+        FROM unit_conversions uc
+        WHERE (uc.product_id = ANY(:pids) OR uc.product_id IS NULL)
+          AND uc.conversion > 0
+    """), {'pids': list(product_ids)}).mappings().all() if product_ids else []
+    own, glob = {}, {}
+    for r in rows:
+        bucket = own.setdefault(r['product_id'], {}) if r['product_id'] is not None else glob
+        bucket.setdefault((r['from_unit_id'], r['to_unit_id']), float(r['conversion']))
+
+    def to_base(pid, unit_id, base_unit_id):
+        if unit_id is None or base_unit_id is None:
+            return None
+        if unit_id == base_unit_id:
+            return 1.0
+        for table in (own.get(pid, {}), glob):
+            if (unit_id, base_unit_id) in table:
+                return table[(unit_id, base_unit_id)]
+            if (base_unit_id, unit_id) in table:
+                return 1.0 / table[(base_unit_id, unit_id)]
+        return None
+    return to_base
+
 
 @bp.route('/sheet-submissions', methods=['GET'])
 @store_required
@@ -275,6 +318,7 @@ def get_sheet_submission(submission_id):
 
         # Active vendor items per product for this location
         vendor_items = {}
+        to_base      = None
         saved_order  = {}
         if product_ids:
             # Also fetch effective par levels for the submission date
@@ -321,25 +365,36 @@ def get_sheet_submission(submission_id):
                 saved_order = {pid: {'qty': v['order_qty'], 'unit_name': v['order_unit']}
                                for pid, v in saved.items() if v['order_qty'] is not None}
 
+            # The item an order would come from: the store's own vendor item
+            # when it has one, else the active item (lowest id): as on submit.
             vi_rows = conn.execute(text("""
-                SELECT
-                    vi.product_id,
-                    vi.id          AS vendor_item_id,
-                    vi.vendor_code,
-                    vi.order_unit_id,
-                    vi.order_quantity,
-                    vi.price,
-                    v.name         AS vendor_name,
-                    u.name         AS order_unit
-                FROM vendor_items vi
-                JOIN vendors v    ON vi.vendor_id     = v.id
-                LEFT JOIN units u ON vi.order_unit_id = u.id
-                WHERE vi.product_id = ANY(:product_ids)
-                AND vi.active = TRUE
-            """), {'product_ids': product_ids}).mappings().all()
+                SELECT p.id AS product_id,
+                       vi.id          AS vendor_item_id,
+                       vi.vendor_code,
+                       vi.order_unit_id,
+                       vi.order_quantity,
+                       vi.price,
+                       v.name         AS vendor_name,
+                       u.name         AS order_unit,
+                       COALESCE(p.order_rounding_threshold, 0.5) AS rounding_threshold
+                FROM products p
+                LEFT JOIN location_vendor_items lvi
+                       ON lvi.product_id = p.id AND lvi.location_id = :location_id
+                LEFT JOIN LATERAL (
+                    SELECT x.* FROM vendor_items x
+                    WHERE (lvi.vendor_item_id IS NOT NULL AND x.id = lvi.vendor_item_id)
+                       OR (lvi.vendor_item_id IS NULL AND x.product_id = p.id AND x.active = TRUE)
+                    ORDER BY x.id LIMIT 1
+                ) vi ON TRUE
+                LEFT JOIN vendors v ON vi.vendor_id     = v.id
+                LEFT JOIN units u   ON vi.order_unit_id = u.id
+                WHERE p.id = ANY(:product_ids) AND vi.id IS NOT NULL
+            """), {'product_ids': product_ids,
+                   'location_id': submission['location_id']}).mappings().all()
 
             for row in vi_rows:
                 vendor_items[row['product_id']] = dict(row)
+            to_base = _base_factors(conn, product_ids)
 
     # Build entry map: (product_id, unit_id) → entry
     entry_map = {}
@@ -391,10 +446,27 @@ def get_sheet_submission(submission_id):
             }]
 
         # Merge saved quantities into count units
+        base_uid = row['base_unit_id']
         for cu in item_count_units:
             key   = (pid, cu['unit_id'])
             saved = entry_map.get(key)
             cu['saved_quantity'] = float(saved['quantity']) if saved and saved['quantity'] is not None else None
+            # base units in one of this unit, so the page can preview the order
+            cu['to_base'] = to_base(pid, cu['unit_id'], base_uid) if to_base else None
+
+        par = par_map.get(pid)
+        if par is not None:
+            par = dict(par)
+            par['to_base'] = to_base(pid, par.get('unit_id'), base_uid) if to_base else None
+        vi = vendor_items.get(pid)
+        if vi is not None:
+            vi = dict(vi)
+            vi['order_to_base'] = to_base(pid, vi.get('order_unit_id'), base_uid) if to_base else None
+            if vi.get('price') is not None:
+                vi['price'] = float(vi['price'])
+            if vi.get('order_quantity') is not None:
+                vi['order_quantity'] = float(vi['order_quantity'])
+            vi['rounding_threshold'] = float(vi['rounding_threshold'])
 
         section_map[sid]['items'].append({
             'item_id':         iid,
@@ -405,11 +477,11 @@ def get_sheet_submission(submission_id):
             'category':        row['category'],
             'sort_order':      row['item_sort'],
             'count_units':     item_count_units,
-            'par':             par_map.get(pid),
+            'par':             par,
             # submitted sheets: the order as it was made (None = work it out from par)
             'saved_order':     saved_order.get(pid),
             'available_units': available_units.get(pid, []),
-            'vendor_item':     vendor_items.get(pid),
+            'vendor_item':     vi,
         })
 
     result = dict(submission)
@@ -1269,14 +1341,13 @@ def submit_sheet(submission_id):
                 ordered_base = order_base   # what is actually ordered, in base units
                 if e['order_unit_id'] and base_unit_id and order_base > 0:
                     key    = (base_unit_id, e['order_unit_id'], pid)
-                    factor = vendor_conv_map.get(key)
+                    # Ordered in the base unit itself (e.g. each/each): factor 1,
+                    # so it is still rounded to whole units like any other.
+                    factor = (1.0 if e['order_unit_id'] == base_unit_id
+                              else vendor_conv_map.get(key))
                     if factor:
-                        raw_qty   = order_base * factor
                         threshold = float(e.get('order_rounding_threshold') or 0.5)
-                        whole     = math.floor(raw_qty)
-                        frac      = raw_qty - whole
-                        order_qty = whole + 1 if frac >= threshold else whole
-                        order_qty = max(1, order_qty) if raw_qty > 0 else 0
+                        order_qty = _round_order(order_base * factor, threshold)
                         # The rounded order back in base units (e.g. need 35 lb,
                         # order 1 case of 40 lb -> 40 lb, not 35).
                         ordered_base = order_qty / factor

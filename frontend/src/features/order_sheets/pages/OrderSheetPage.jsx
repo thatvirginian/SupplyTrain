@@ -111,6 +111,18 @@ export default function OrderSheetPage() {
   }
 
   // ── Order quantity calculation ─────────────────────────────────────────────
+  // The same rule as submit (order_sheet_routes.py): shortfall = par - on hand,
+  // in base units, then whole order units, rounded up when the fraction is at
+  // least the product's rounding threshold, and at least 1 when anything is short.
+  const roundOrder = (raw, threshold) => {
+    const r = Math.round(raw * 1e6) / 1e6
+    if (r <= 0) return 0
+    const whole = Math.floor(r)
+    const qty = (r - whole) >= threshold - 1e-9 ? whole + 1 : whole
+    return Math.max(1, qty)
+  }
+  const fmt = (n) => Math.round(n * 100) / 100
+
   const getOrderQty = (item) => {
     // Submitted sheet: the order as it was made (server snapshot)
     if (item.saved_order) {
@@ -120,20 +132,36 @@ export default function OrderSheetPage() {
     // A par of 0 is a real par (order nothing); only a missing par skips the calculation
     if (!par || par.par_qty == null) return { qty: null, unit: null, needsConversion: false }
 
-    const countUnitIds = (item.count_units || []).map(cu => cu.unit_id)
-    const allMatchPar  = countUnitIds.every(id => id === par.unit_id)
+    const units = item.count_units || []
+    const vi    = item.vendor_item
 
+    // Everything in base units, then the vendor's order unit (as on submit)
+    if (par.to_base != null && units.every(cu => cu.to_base != null)) {
+      let onHandBase = 0
+      units.forEach(cu => {
+        onHandBase += (parseFloat(entries[`${item.product_id}_${cu.unit_id}`]) || 0) * cu.to_base
+      })
+      const shortBase = Math.max(0, par.par_qty * par.to_base - onHandBase)
+      if (vi && vi.order_to_base) {
+        return {
+          qty: roundOrder(shortBase / vi.order_to_base, vi.rounding_threshold ?? 0.5),
+          unit: vi.order_unit, needsConversion: false,
+        }
+      }
+      // No vendor order unit to round to: the shortfall in the par unit
+      return { qty: fmt(shortBase / par.to_base), unit: par.unit_name, needsConversion: false }
+    }
+
+    // Without conversions: only when counted in the par unit
+    const allMatchPar = units.every(cu => cu.unit_id === par.unit_id)
     if (!allMatchPar) {
       return { qty: null, unit: par.unit_name, needsConversion: true }
     }
-
     let totalOnHand = 0
-    item.count_units?.forEach(cu => {
+    units.forEach(cu => {
       totalOnHand += parseFloat(entries[`${item.product_id}_${cu.unit_id}`]) || 0
     })
-
-    const orderQty = Math.max(0, par.par_qty - totalOnHand)
-    return { qty: orderQty, unit: par.unit_name, needsConversion: false }
+    return { qty: fmt(Math.max(0, par.par_qty - totalOnHand)), unit: par.unit_name, needsConversion: false }
   }
 
   // ── Save draft ─────────────────────────────────────────────────────────────
