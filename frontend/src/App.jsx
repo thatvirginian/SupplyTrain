@@ -10,6 +10,9 @@ import PurchaseOrderHistoryPage from './features/purchase_orders/pages/PurchaseO
 import PurchaseOrderDetailPage from './features/purchase_orders/pages/PurchaseOrderDetailPage.jsx'
 import DashboardPage from './features/dashboard/pages/DashboardPage.jsx'
 import VendorItemsPage from './features/catalog/pages/VendorItemsPage.jsx'
+import VendorsPage     from './features/catalog/pages/VendorsPage.jsx'
+import CategoriesPage  from './features/catalog/pages/CategoriesPage.jsx'
+import UnitsPage       from './features/catalog/pages/UnitsPage.jsx'
 import OrderTemplateListPage      from './features/order_sheets/pages/OrderTemplateListPage.jsx'
 import OrderTemplateDetailPage from './features/order_sheets/pages/OrderTemplateDetailPage.jsx'
 import OrderSheetHomePage from './features/order_sheets/pages/OrderSheetHomePage.jsx'
@@ -127,6 +130,9 @@ function App() {
               <Route path="mapping"                          element={<ToastMappingPage />} />
               <Route path="operators"                        element={<OperatorsPage />} />
               <Route path="vendor-items"                     element={<VendorItemsPage />} />
+              <Route path="vendors"                          element={<VendorsPage />} />
+              <Route path="categories"                       element={<CategoriesPage />} />
+              <Route path="units"                            element={<UnitsPage />} />
               <Route path="sheet-templates"                  element={<OrderTemplateListPage />} />
               <Route path="sheet-templates/:id"              element={<OrderTemplateDetailPage />} />
               <Route path="par-levels"                       element={<ParLevelsPage />} />
