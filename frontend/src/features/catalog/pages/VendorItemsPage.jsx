@@ -17,12 +17,15 @@ export default function VendorItemsPage() {
 
   // Filters
   const [search,    setSearch]    = useState('')
-  // ?vendor_id= (link from Admin → Vendors) opens that vendor's items, linked or not
+  // Links from Catalog → Vendors open this page pre-filtered:
+  //   ?vendor_id=  (linked or not, unless ?linked= says otherwise), ?assigned=, ?status=
   const [searchParams] = useSearchParams()
+  const fromVendor = !!searchParams.get('vendor_id')
   const [vendorId,  setVendorId]  = useState(searchParams.get('vendor_id') || '')
-  const [linked,    setLinked]    = useState(searchParams.get('vendor_id') ? '' : 'false')   // default: unlinked
+  const [linked,    setLinked]    = useState(searchParams.get('linked') ?? (fromVendor ? '' : 'false'))   // default: unlinked
+  const [assigned,  setAssigned]  = useState(searchParams.get('assigned') || '')   // '' | 'true' | 'false'
   const [hasCode,   setHasCode]   = useState('')
-  const [status,    setStatus]    = useState('')        // '' = active + unlinked, 'inactive', 'all'
+  const [status,    setStatus]    = useState(searchParams.get('status') || '')     // '' = active + unlinked, 'inactive', 'all'
 
   const debouncedSearch = useDebounce(search, 300)
 
@@ -70,6 +73,7 @@ export default function VendorItemsPage() {
       if (debouncedSearch) params.search    = debouncedSearch
       if (vendorId)         params.vendor_id = vendorId
       if (linked)           params.linked    = linked
+      if (assigned)         params.assigned  = assigned
       if (hasCode)          params.has_code  = hasCode
       if (status)           params.status    = status
 
@@ -81,7 +85,7 @@ export default function VendorItemsPage() {
     } finally {
       setLoading(false)
     }
-  }, [debouncedSearch, vendorId, linked, hasCode, status, page])
+  }, [debouncedSearch, vendorId, linked, assigned, hasCode, status, page])
 
   const fetchVendors = useCallback(async () => {
     try {
@@ -103,7 +107,7 @@ export default function VendorItemsPage() {
   }, [])
 
   useEffect(() => { fetchVendors(); fetchUnits() }, [fetchVendors, fetchUnits])
-  useEffect(() => { setPage(1) }, [debouncedSearch, vendorId, linked, hasCode, status])
+  useEffect(() => { setPage(1) }, [debouncedSearch, vendorId, linked, assigned, hasCode, status])
   useEffect(() => { fetchItems() }, [fetchItems])
 
   // Product search inside create modal
@@ -245,6 +249,14 @@ export default function VendorItemsPage() {
           <option value="true">Linked</option>
         </select>
 
+        <select className="input filter-select" value={assigned}
+          onChange={e => setAssigned(e.target.value)}
+          title="Assigned = a location has picked this item as its vendor item for the product">
+          <option value="">Any assignment</option>
+          <option value="true">Assigned to a location</option>
+          <option value="false">Not assigned</option>
+        </select>
+
         <select className="input filter-select" value={hasCode}
           onChange={e => setHasCode(e.target.value)}>
           <option value="">Any Code Status</option>
@@ -279,6 +291,7 @@ export default function VendorItemsPage() {
                   <th>Packaging</th>
                   <th>Price</th>
                   <th>Linked Product</th>
+                  <th title="Locations that have this item assigned as their vendor item">Used by</th>
                   <th>Status</th>
                   <th></th>
                 </tr>
@@ -286,7 +299,7 @@ export default function VendorItemsPage() {
               <tbody>
                 {items.length === 0 ? (
                   <tr>
-                    <td colSpan={8} style={{ textAlign: 'center', color: 'var(--text-muted)', padding: '2rem' }}>
+                    <td colSpan={9} style={{ textAlign: 'center', color: 'var(--text-muted)', padding: '2rem' }}>
                       No vendor items found.
                     </td>
                   </tr>
@@ -320,9 +333,14 @@ export default function VendorItemsPage() {
                         <span className="badge badge-warning">Unlinked</span>
                       )}
                     </td>
+                    <td style={{ color: item.location_count ? 'var(--text-primary)' : 'var(--text-muted)', fontSize: '0.8rem', whiteSpace: 'nowrap' }}>
+                      {item.location_count
+                        ? `${item.location_count} location${item.location_count === 1 ? '' : 's'}`
+                        : '—'}
+                    </td>
                     <td>
                       {item.active
-                        ? <span className="badge badge-success">Active</span>
+                        ? <span className="badge badge-success" title="Default: ordered for any location with no assignment of its own">Active</span>
                         : item.product_id
                           ? <span className="badge badge-neutral">Inactive</span>
                           : <span className="badge badge-neutral" title="Link it to a product to use it">Not in use</span>

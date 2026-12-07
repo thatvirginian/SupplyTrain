@@ -40,6 +40,7 @@ def list_products():
         active       — true | false (default: true)
         search       — name search
         has_vendor   — true = has vendor items, false = no vendor items
+        ordered_from — vendor id: a location has the product assigned to one of that vendor's items
         page         — page number (default: 1)
         per_page     — results per page (default: 50)
     """
@@ -49,6 +50,7 @@ def list_products():
     search       = request.args.get('search', '').strip()
     has_vendor   = request.args.get('has_vendor')
     vendor_id    = request.args.get('vendor_id', type=int)
+    ordered_from = request.args.get('ordered_from', type=int)  # vendor id (location assignments)
     location_id  = request.args.get('location_id')
     page         = request.args.get('page', 1, type=int)
     per_page     = request.args.get('per_page', 50, type=int)
@@ -101,6 +103,13 @@ def list_products():
             )
         """)
         params['vendor_id'] = vendor_id
+
+    if ordered_from:
+        filters.append("""EXISTS (
+            SELECT 1 FROM location_vendor_items lvi
+            JOIN vendor_items ovi ON ovi.id = lvi.vendor_item_id
+            WHERE lvi.product_id = p.id AND ovi.vendor_id = :ordered_from)""")
+        params['ordered_from'] = ordered_from
 
     where = ' AND '.join(filters)
 

@@ -16,8 +16,11 @@ export default function ProductListPage() {
 
   // Filters
   const [search,       setSearch]       = useState('')
-  const [searchParams] = useSearchParams()   // ?category_id= (link from Admin → Categories)
+  // ?category_id= / ?ordered_from= (links from Catalog → Categories / Vendors)
+  const [searchParams] = useSearchParams()
   const [categoryId,   setCategoryId]   = useState(searchParams.get('category_id') || '')
+  const [orderedFrom,  setOrderedFrom]  = useState(searchParams.get('ordered_from') || '')  // vendor id
+  const [vendors,      setVendors]      = useState([])
   const [productType,  setProductType]  = useState('')
   const [showInactive, setShowInactive] = useState(false)
 
@@ -61,6 +64,7 @@ export default function ProductListPage() {
       const params = { page, per_page: PER_PAGE }
       if (debouncedSearch) params.search       = debouncedSearch
       if (categoryId)      params.category_id  = categoryId
+      if (orderedFrom)     params.ordered_from = orderedFrom
       if (productType)     params.product_type = productType
       if (showInactive)    params.active        = 'false'
 
@@ -73,15 +77,20 @@ export default function ProductListPage() {
     } finally {
       setLoading(false)
     }
-  }, [debouncedSearch, categoryId, productType, showInactive, page])
+  }, [debouncedSearch, categoryId, orderedFrom, productType, showInactive, page])
 
   // Fetch categories once on mount
   useEffect(() => { fetchCategories() }, [fetchCategories])
+  useEffect(() => {
+    axios.get('/api/vendors', { params: { include_inactive: true } })
+      .then(res => setVendors(res.data))
+      .catch(e => console.error('Failed to load vendors', e))
+  }, [])
 
   // Reset to page 1 when any filter changes
   useEffect(() => {
     setPage(1)
-  }, [debouncedSearch, categoryId, productType, showInactive])
+  }, [debouncedSearch, categoryId, orderedFrom, productType, showInactive])
 
   // Fetch products when filters or page changes
   useEffect(() => { fetchProducts() }, [fetchProducts])
@@ -150,6 +159,18 @@ export default function ProductListPage() {
           <option value="">All Categories</option>
           {categories.filter(c => c.active || String(c.id) === String(categoryId)).map(c => (
             <option key={c.id} value={c.id}>{c.name}</option>
+          ))}
+        </select>
+
+        <select
+          className="input filter-select"
+          value={orderedFrom}
+          onChange={e => setOrderedFrom(e.target.value)}
+          title="Products a location has assigned to this vendor (product page)"
+        >
+          <option value="">Ordered from: any vendor</option>
+          {vendors.filter(v => v.active || String(v.id) === String(orderedFrom)).map(v => (
+            <option key={v.id} value={v.id}>{v.name}{v.active ? '' : ' (inactive)'}</option>
           ))}
         </select>
 

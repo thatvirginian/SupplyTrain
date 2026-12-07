@@ -8,6 +8,23 @@ import './AdminListPages.css'
 // deleted (vendor items and orders point at them); a vendor that is off no
 // longer shows in any dropdown.
 
+const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`
+
+// "Still in use" text for the turn-off warning
+function usageWarning(v) {
+  const parts = []
+  if (v.ordered_product_count) parts.push(`${plural(v.ordered_product_count, 'product')} ordered from it at ${plural(v.location_count, 'location')}`)
+  else if (v.in_use_item_count) parts.push(`${plural(v.in_use_item_count, 'item')} assigned to ${plural(v.location_count, 'location')}`)
+  if (v.default_item_count) parts.push(`${plural(v.default_item_count, 'default item')}`)
+  return `It still has ${parts.join(' and ')}.`
+}
+
+// A count that opens the matching list; 0 is shown plain
+function CountLink({ n, title, to, navigate }) {
+  if (!n) return <span className="al-zero">0</span>
+  return <button className="al-count-link" title={title} onClick={() => navigate(to)}>{n}</button>
+}
+
 const EMPTY = { name: '', external_id: '', central_id: '', is_commissary: false, notes: '', active: true }
 
 function VendorDialog({ vendor, onClose, onSaved }) {
@@ -77,11 +94,8 @@ function VendorDialog({ vendor, onClose, onSaved }) {
                 <input type="checkbox" checked={form.active} onChange={set('active')} />
                 Active
               </label>
-              {!form.active && vendor.active_item_count > 0 && (
-                <p className="al-hint">
-                  This vendor still has {vendor.active_item_count} active vendor item
-                  {vendor.active_item_count === 1 ? '' : 's'}. Turning it off hides it from dropdowns; its items stay as they are.
-                </p>
+              {!form.active && (vendor.in_use_item_count > 0 || vendor.default_item_count > 0) && (
+                <p className="al-hint">{usageWarning(vendor)} Turning it off only hides it from dropdowns; ordering keeps using its items.</p>
               )}
             </div>
           )}
@@ -116,8 +130,8 @@ export default function VendorsPage() {
   useEffect(() => { load() }, [load])
 
   const toggleActive = async (v) => {
-    if (v.active && v.active_item_count > 0 &&
-        !confirm(`Turn off ${v.name}? It has ${v.active_item_count} active vendor items. It will no longer show in dropdowns.`)) return
+    if (v.active && (v.in_use_item_count > 0 || v.default_item_count > 0) &&
+        !confirm(`Turn off ${v.name}? ${usageWarning(v)} It will no longer show in dropdowns; ordering keeps using its items.`)) return
     setError(null)
     try { await axios.put(`/api/vendors/${v.id}`, { active: !v.active }); load() }
     catch (e) { setError(e.response?.data?.error || 'That did not work.') }
@@ -157,6 +171,12 @@ export default function VendorsPage() {
         </label>
       </div>
 
+      <p className="al-hint al-legend">
+        <b>Products ordered</b>: products a location has assigned to this vendor (on the product page).
+        <b>Assigned</b>: the vendor items those assignments use. <b>Default</b>: the product's active item, ordered
+        for any location with no assignment of its own. Click a number to see the list.
+      </p>
+
       {vendors === null ? <div className="spinner">Loading...</div> : shown.length === 0 ? (
         <div className="page-empty"><p>No vendors match.</p></div>
       ) : (
@@ -164,8 +184,12 @@ export default function VendorsPage() {
           <table>
             <thead>
               <tr>
-                <th>Vendor</th><th>External ID</th><th>Central ID</th>
-                <th style={{ textAlign: 'right' }}>Items (active)</th><th></th>
+                <th>Vendor</th>
+                <th className="al-num" title="Products a location has assigned to one of this vendor's items">Products ordered</th>
+                <th className="al-num" title="This vendor's items that a location has assigned">Assigned</th>
+                <th className="al-num" title="Active items: ordered for a location with no assignment of its own">Default</th>
+                <th className="al-num" title="Every item from this vendor, any status">All items</th>
+                <th></th>
               </tr>
             </thead>
             <tbody>
@@ -178,14 +202,30 @@ export default function VendorsPage() {
                       {!v.active && <span className="badge badge-neutral">inactive</span>}
                     </span>
                     {v.notes && <div className="al-sub">{v.notes}</div>}
+                    {(v.external_id || v.central_id) && (
+                      <div className="al-sub al-code">
+                        {v.external_id && <>ext {v.external_id}</>}
+                        {v.external_id && v.central_id && ' · '}
+                        {v.central_id && <>central {v.central_id}</>}
+                      </div>
+                    )}
                   </td>
-                  <td className="al-code">{v.external_id || '—'}</td>
-                  <td className="al-code">{v.central_id || '—'}</td>
                   <td className="al-num">
-                    <button className="al-count-link" title="Open in Vendor Items"
-                      onClick={() => navigate(`/vendor-items?vendor_id=${v.id}`)}>
-                      {v.item_count} ({v.active_item_count})
-                    </button>
+                    <CountLink n={v.ordered_product_count} navigate={navigate} title="Show the products"
+                      to={`/products?ordered_from=${v.id}`} />
+                    {v.location_count > 0 && <div className="al-sub">{plural(v.location_count, 'location')}</div>}
+                  </td>
+                  <td className="al-num">
+                    <CountLink n={v.in_use_item_count} navigate={navigate} title="Show the assigned items"
+                      to={`/vendor-items?vendor_id=${v.id}&assigned=true&status=all`} />
+                  </td>
+                  <td className="al-num">
+                    <CountLink n={v.default_item_count} navigate={navigate} title="Show the default (active) items"
+                      to={`/vendor-items?vendor_id=${v.id}&linked=true`} />
+                  </td>
+                  <td className="al-num">
+                    <CountLink n={v.item_count} navigate={navigate} title="Show every item"
+                      to={`/vendor-items?vendor_id=${v.id}&status=all`} />
                   </td>
                   <td className="al-actions">
                     <button className="btn btn-ghost btn-sm" onClick={() => setEditing(v)}>Edit</button>

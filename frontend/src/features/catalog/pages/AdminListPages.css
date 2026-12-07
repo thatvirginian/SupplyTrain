@@ -28,3 +28,8 @@
   text-decoration: underline dotted;
 }
 .al-count-link:hover { color: var(--accent); }
+
+.al-zero   { color: var(--text-muted); font-family: var(--font-mono); }
+.al-legend { margin: 0 0 0.75rem; }
+th.al-num  { text-align: right; font-family: inherit; }
+.al-num .al-sub { font-family: var(--font-body); }

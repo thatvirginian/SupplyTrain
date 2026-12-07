@@ -27,10 +27,31 @@ logger = logging.getLogger(__name__)
 
 bp = Blueprint('vendor_routes', __name__, url_prefix='/api')
 
+# Usage counts. How ordering picks a vendor item for a store + product: the
+# store's own assignment (location_vendor_items) if it has one, else the
+# product's active vendor item (the default). So:
+#   ordered_product_count  active products that at least one location has assigned to one of this
+#                          vendor's items (the product page assignments that order sheets follow)
+#   location_count         locations with at least one of this vendor's items assigned
+#   in_use_item_count      this vendor's items assigned to at least one location
+#   default_item_count     active items linked to a product (used where a store has no assignment)
+#   item_count             every item, any status
 VENDOR_COLUMNS = """
     v.id, v.name, v.external_id, v.central_id, v.active, v.is_commissary, v.notes,
-    COUNT(vi.id)                                    AS item_count,
-    COUNT(vi.id) FILTER (WHERE vi.active = TRUE)   AS active_item_count
+    (SELECT COUNT(*) FROM vendor_items vi WHERE vi.vendor_id = v.id)              AS item_count,
+    (SELECT COUNT(DISTINCT lvi.vendor_item_id)
+       FROM location_vendor_items lvi JOIN vendor_items vi ON vi.id = lvi.vendor_item_id
+      WHERE vi.vendor_id = v.id)                                                  AS in_use_item_count,
+    (SELECT COUNT(DISTINCT lvi.location_id)
+       FROM location_vendor_items lvi JOIN vendor_items vi ON vi.id = lvi.vendor_item_id
+      WHERE vi.vendor_id = v.id)                                                  AS location_count,
+    (SELECT COUNT(*) FROM vendor_items vi
+      WHERE vi.vendor_id = v.id AND vi.active = TRUE AND vi.product_id IS NOT NULL) AS default_item_count,
+    (SELECT COUNT(DISTINCT lvi.product_id)
+       FROM location_vendor_items lvi
+       JOIN vendor_items vi ON vi.id = lvi.vendor_item_id
+       JOIN products p      ON p.id  = lvi.product_id AND p.active = TRUE
+      WHERE vi.vendor_id = v.id)                                                  AS ordered_product_count
 """
 
 
@@ -46,9 +67,7 @@ def _fetch_vendor(conn, vendor_id):
     row = conn.execute(text(f"""
         SELECT {VENDOR_COLUMNS}
         FROM vendors v
-        LEFT JOIN vendor_items vi ON vi.vendor_id = v.id
         WHERE v.id = :id
-        GROUP BY v.id
     """), {'id': vendor_id}).mappings().fetchone()
     return dict(row) if row else None
 
@@ -71,7 +90,7 @@ def _unique_error(e):
 @bp.route('/vendors', methods=['GET'])
 @admin_required
 def list_vendors():
-    """List vendors with item counts (active only unless include_inactive=true)."""
+    """List vendors with usage counts (active vendors only unless include_inactive=true)."""
     is_commissary    = request.args.get('is_commissary')
     include_inactive = request.args.get('include_inactive') == 'true'
 
@@ -88,9 +107,7 @@ def list_vendors():
         rows = conn.execute(text(f"""
             SELECT {VENDOR_COLUMNS}
             FROM vendors v
-            LEFT JOIN vendor_items vi ON vi.vendor_id = v.id
             {where}
-            GROUP BY v.id
             ORDER BY v.name
         """)).mappings().all()
     return jsonify([dict(r) for r in rows])

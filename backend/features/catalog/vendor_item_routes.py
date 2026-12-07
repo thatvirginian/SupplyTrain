@@ -5,7 +5,7 @@
 #
 # Endpoints in this file:
 #   GET   /api/products/<int:product_id>/vendor-items  list_product_vendor_items
-#   GET   /api/vendor-items                            list_vendor_items
+#   GET   /api/vendor-items                            list_vendor_items  (?assigned=true|false; rows have location_count)
 #   POST  /api/vendor-items                            create_vendor_item
 #   POST  /api/vendor-items/<int:item_id>/activate     activate_vendor_item
 #   PUT   /api/vendor-items/<int:item_id>              update_vendor_item
@@ -76,6 +76,7 @@ def list_vendor_items():
     page      = request.args.get('page', 1, type=int)
     per_page  = request.args.get('per_page', 50, type=int)
     status    = request.args.get('status', '')
+    assigned  = request.args.get('assigned')   # true = assigned to a location, false = not
     offset    = (page - 1) * per_page
 
     if status == 'all':
@@ -94,6 +95,11 @@ def list_vendor_items():
         filters.append('vi.product_id IS NOT NULL')
     elif linked == 'false':
         filters.append('vi.product_id IS NULL')
+
+    if assigned == 'true':
+        filters.append('EXISTS (SELECT 1 FROM location_vendor_items lvi WHERE lvi.vendor_item_id = vi.id)')
+    elif assigned == 'false':
+        filters.append('NOT EXISTS (SELECT 1 FROM location_vendor_items lvi WHERE lvi.vendor_item_id = vi.id)')
 
     if has_code == 'true':
         filters.append('vi.vendor_code IS NOT NULL')
@@ -121,7 +127,9 @@ def list_vendor_items():
                 v.name AS vendor_name,
                 u.name AS order_unit,
                 p.name AS product_name,
-                c.name AS product_category
+                c.name AS product_category,
+                (SELECT COUNT(DISTINCT lvi.location_id) FROM location_vendor_items lvi
+                  WHERE lvi.vendor_item_id = vi.id) AS location_count
             FROM vendor_items vi
             JOIN vendors v              ON vi.vendor_id   = v.id
             LEFT JOIN units u           ON vi.order_unit_id = u.id
