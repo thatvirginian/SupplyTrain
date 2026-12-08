@@ -77,6 +77,21 @@ body {
   transition:      width 0.2s ease, min-width 0.2s ease;
 }
 
+/* Sidebar scrollbar (computers / iPads; the phone top bar is left alone).
+   The space is always reserved, so opening or closing a group never makes the
+   menu jump sideways; the bar itself is thin and dark to blend into the navy. */
+@media (min-width: 769px) {
+  .sidebar {
+    scrollbar-gutter: stable;
+    scrollbar-width:  thin;
+    scrollbar-color:  rgba(255, 255, 255, 0.18) transparent;
+  }
+  .sidebar::-webkit-scrollbar       { width: 6px; }
+  .sidebar::-webkit-scrollbar-track { background: transparent; }
+  .sidebar::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.18); border-radius: 3px; }
+  .sidebar::-webkit-scrollbar-thumb:hover { background: rgba(255, 255, 255, 0.32); }
+}
+
 /* Collapsed state */
 .sidebar-collapsed .sidebar {
   width:     var(--sidebar-collapsed);
@@ -464,12 +479,11 @@ select.input {
 .nav-group--open .nav-group-items {
   display:      block;
   margin:       2px 0 6px 1.55rem;
-  padding-left: 0.6rem;
+  padding-left: 0.35rem;
   border-left:  1px solid rgba(255, 255, 255, 0.15);
 }
 .nav-group-items .nav-item {
-  padding-top:    0.4rem;
-  padding-bottom: 0.4rem;
+  padding:        0.4rem 0.6rem;   /* narrower than top-level items so names fit on one line */
   font-size:      0.8rem;
   margin-left:    0;
 }
