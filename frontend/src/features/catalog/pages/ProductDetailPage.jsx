@@ -4,6 +4,7 @@ import axios from 'axios'
 import '../../../core/styles/shared-ui.css'
 import './ProductDetailPage.css'
 import ProductQcCard from '../components/ProductQcCard.jsx'
+import ProductCountSheets from '../components/ProductCountSheets.jsx'
 import ProductParLevelsModal from '../components/ProductParLevelsModal.jsx'
 
 export default function ProductDetailPage() {
@@ -417,11 +418,13 @@ export default function ProductDetailPage() {
             )}
           </div>
 
-          {/* Par levels: opens the locations × days popup */}
-          <div>
+          {/* Par levels: opens the locations × days popup.
+              Count sheets: opens the locations × count sheet templates popup (where and when it's counted). */}
+          <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
             <button className="btn btn-secondary" onClick={() => setShowPars(true)}>
               Par Levels
             </button>
+            <ProductCountSheets productId={id} />
           </div>
 
           {/* Used in recipes */}

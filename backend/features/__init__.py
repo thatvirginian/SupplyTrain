@@ -32,6 +32,7 @@ def register_features(app):
     from features.catalog.vendor_routes import bp as vendor_routes_bp
     from features.catalog.product_routes import bp as product_routes_bp
     from features.catalog.product_qc_routes import bp as product_qc_routes_bp
+    from features.catalog.product_count_sheet_routes import bp as product_count_sheet_routes_bp
     from features.catalog.product_unit_conversion_routes import bp as product_unit_conversion_routes_bp
     from features.catalog.vendor_item_routes import bp as vendor_item_routes_bp
     from features.catalog.location_vendor_item_routes import bp as location_vendor_item_routes_bp
@@ -57,6 +58,7 @@ def register_features(app):
     app.register_blueprint(vendor_routes_bp)
     app.register_blueprint(product_routes_bp)
     app.register_blueprint(product_qc_routes_bp)
+    app.register_blueprint(product_count_sheet_routes_bp)
     app.register_blueprint(product_unit_conversion_routes_bp)
     app.register_blueprint(vendor_item_routes_bp)
     app.register_blueprint(location_vendor_item_routes_bp)
