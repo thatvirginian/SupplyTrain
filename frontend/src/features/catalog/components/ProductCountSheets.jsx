@@ -29,7 +29,7 @@ export default function ProductCountSheets({ productId }) {
   const [selected, setSelected] = useState(() => new Set())   // location_ids
   const [mode,     setMode]     = useState(null)              // 'add' | 'move' | 'units'
   const [takeOff,  setTakeOff]  = useState(() => new Set())   // item_ids (move)
-  const [targets,  setTargets]  = useState({})                // location_id -> plan (add / move)
+  const [targets,  setTargets]  = useState({})                // location_id -> [plan, ...] (add / move)
   const [unitEdit, setUnitEdit] = useState({})                // item_id -> [unit_id] (units)
   const [tplCache, setTplCache] = useState({})                // template_id -> sections with items
   const [saving,   setSaving]   = useState(false)
@@ -95,7 +95,7 @@ export default function ProductCountSheets({ productId }) {
     if (m === 'move') setTakeOff(new Set(selLines.map(x => x.item_id)))
     if (m === 'add' || m === 'move') {
       const t = {}
-      selLocs.forEach(l => { t[l.location_id] = { template_id: '', section_id: '', new_section_name: '', after_item_id: '', unit_ids: defaultUnits(l) } })
+      selLocs.forEach(l => { t[l.location_id] = [blankTarget(l)] })
       setTargets(t)
     }
     if (m === 'units') {
@@ -105,20 +105,41 @@ export default function ProductCountSheets({ productId }) {
     }
   }
 
-  const setTarget = (locId, patch) => setTargets(t => ({ ...t, [locId]: { ...t[locId], ...patch } }))
+  function blankTarget(loc) {
+    return { template_id: '', section_id: '', new_section_name: '', after_item_id: '', unit_ids: defaultUnits(loc) }
+  }
 
-  const pickTemplate = (loc, templateId) => {
-    if (templateId === NO_ADD) { setTarget(loc.location_id, { template_id: NO_ADD, section_id: '' }); return }
+  // A location can be put on several count sheets: one row per sheet
+  const setTarget = (locId, i, patch) => setTargets(t => ({
+    ...t, [locId]: t[locId].map((row, k) => (k === i ? { ...row, ...patch } : row)),
+  }))
+  const addTargetRow    = (loc) => setTargets(t => ({ ...t, [loc.location_id]: [...t[loc.location_id], blankTarget(loc)] }))
+  const removeTargetRow = (locId, i) => setTargets(t => ({ ...t, [locId]: t[locId].filter((_, k) => k !== i) }))
+
+  // Section for a sheet: same name as where it's counted now at this location, else the first one
+  const sheetPlan = (loc, templateId) => {
     const tpl = loc.templates.find(t => String(t.template_id) === String(templateId))
-    // Section: same name as where it's counted now at this store, else the first one
     const now = loc.lines[0]?.section_name?.toLowerCase()
     const match = tpl?.sections.find(s => s.name.toLowerCase() === now) || tpl?.sections[0]
-    setTarget(loc.location_id, {
-      template_id: templateId,
-      section_id: match ? String(match.id) : (tpl ? NEW_SECTION : ''),
-      new_section_name: '', after_item_id: '',
-    })
+    return { template_id: String(templateId), section_id: match ? String(match.id) : (tpl ? NEW_SECTION : ''),
+             new_section_name: '', after_item_id: '' }
+  }
+
+  const pickTemplate = (loc, i, templateId) => {
+    if (templateId === NO_ADD) {
+      setTargets(t => ({ ...t, [loc.location_id]: [{ ...blankTarget(loc), template_id: NO_ADD }] }))
+      return
+    }
+    setTarget(loc.location_id, i, sheetPlan(loc, templateId))
     loadTemplate(templateId)
+  }
+
+  // "All its count sheets": one row for every sheet this location can take it on
+  const pickAll = (loc) => {
+    const units = defaultUnits(loc)
+    const rows = targetOptions(loc).map(o => ({ ...sheetPlan(loc, o.template_id), unit_ids: units }))
+    setTargets(t => ({ ...t, [loc.location_id]: rows.length ? rows : [blankTarget(loc)] }))
+    rows.forEach(r => loadTemplate(r.template_id))
   }
 
   // Templates a store can put it on: its templates without the product, plus any it's
@@ -142,7 +163,7 @@ export default function ProductCountSheets({ productId }) {
     }
     const remove = mode === 'move' ? [...takeOff] : []
     const adds = [], byTemplate = {}, problems = []
-    Object.entries(targets).forEach(([locId, t]) => {
+    Object.entries(targets).forEach(([locId, rows]) => rows.forEach(t => {
       const loc = locById[locId]
       if (t.template_id === NO_ADD) return
       if (!t.template_id) { problems.push(`${loc.location_name}: pick a count sheet.`); return }
@@ -158,7 +179,7 @@ export default function ProductCountSheets({ productId }) {
         after_item_id: t.after_item_id ? Number(t.after_item_id) : null,
         unit_ids: t.unit_ids,
       })
-    })
+    }))
     // Other stores a change also reaches (shared templates)
     const chosen = new Set(Object.keys(targets))
     const others = new Set()
@@ -213,45 +234,67 @@ export default function ProductCountSheets({ productId }) {
   )
 
   const targetRow = (loc) => {
-    const t = targets[loc.location_id] || {}
-    const tpl = loc.templates.find(x => String(x.template_id) === String(t.template_id))
-    const secItems = (tplCache[t.template_id] || []).find(s => String(s.id) === String(t.section_id))?.items || []
+    const rows = targets[loc.location_id] || []
     const opts = targetOptions(loc)
+    const removeOnly = rows.length === 1 && rows[0].template_id === NO_ADD
+    const picked = rows.map(r => String(r.template_id))
+    const canAddRow = !removeOnly && opts.some(o => !picked.includes(String(o.template_id)))
     return (
       <div className="pcs-target" key={loc.location_id}>
-        <div className="pcs-target-store">{loc.location_name}</div>
-        <select className="input" value={t.template_id} onChange={e => pickTemplate(loc, e.target.value)}>
-          <option value="">{opts.length ? 'Pick a count sheet…' : 'No other count sheets at this location'}</option>
-          {mode === 'move' && <option value={NO_ADD}>Don’t put it on anything (remove only)</option>}
-          {opts.map(o => (
-            <option key={o.template_id} value={o.template_id}>
-              {o.name} · {o.schedule.label}{o.shared_with.length ? ` · shared with ${o.shared_with.join(', ')}` : ''}
-            </option>
-          ))}
-        </select>
-        {tpl && (
-          <div className="pcs-target-row">
-            <select className="input" value={t.section_id}
-              onChange={e => setTarget(loc.location_id, { section_id: e.target.value, after_item_id: '' })}>
-              {tpl.sections.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
-              <option value={NEW_SECTION}>+ New section…</option>
-            </select>
-            {t.section_id === NEW_SECTION ? (
-              <input className="input" placeholder="New section name" value={t.new_section_name}
-                onChange={e => setTarget(loc.location_id, { new_section_name: e.target.value })} />
-            ) : (
-              <select className="input" value={t.after_item_id}
-                onChange={e => setTarget(loc.location_id, { after_item_id: e.target.value })}>
-                <option value="">End of section</option>
-                {secItems.filter(i => i.product_id !== Number(productId)).map(i => (
-                  <option key={i.id} value={i.id}>After {i.product_name}</option>
-                ))}
-              </select>
-            )}
-          </div>
-        )}
-        {tpl && (
-          unitChips(t.unit_ids || [], ids => setTarget(loc.location_id, { unit_ids: ids }))
+        <div className="pcs-target-head">
+          <span className="pcs-target-store">{loc.location_name}</span>
+          {opts.length > 1 && (
+            <button type="button" className="pcs-link" onClick={() => pickAll(loc)}>All its count sheets</button>
+          )}
+        </div>
+        {rows.map((t, i) => {
+          const tpl = loc.templates.find(x => String(x.template_id) === String(t.template_id))
+          const secItems = (tplCache[t.template_id] || []).find(s => String(s.id) === String(t.section_id))?.items || []
+          const others = picked.filter((_, k) => k !== i)
+          return (
+            <div className="pcs-target-sheet" key={i}>
+              <div className="pcs-target-row">
+                <select className="input" value={t.template_id} onChange={e => pickTemplate(loc, i, e.target.value)}>
+                  <option value="">{opts.length ? 'Pick a count sheet…' : 'No other count sheets at this location'}</option>
+                  {mode === 'move' && i === 0 && <option value={NO_ADD}>Don’t put it on anything (remove only)</option>}
+                  {opts.filter(o => !others.includes(String(o.template_id))).map(o => (
+                    <option key={o.template_id} value={o.template_id}>
+                      {o.name} · {o.schedule.label}{o.shared_with.length ? ` · shared with ${o.shared_with.join(', ')}` : ''}
+                    </option>
+                  ))}
+                </select>
+                {rows.length > 1 && (
+                  <button type="button" className="btn btn-ghost btn-sm pcs-row-x" aria-label="Remove this count sheet"
+                    onClick={() => removeTargetRow(loc.location_id, i)}>✕</button>
+                )}
+              </div>
+              {tpl && (
+                <div className="pcs-target-row">
+                  <select className="input" value={t.section_id}
+                    onChange={e => setTarget(loc.location_id, i, { section_id: e.target.value, after_item_id: '' })}>
+                    {tpl.sections.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
+                    <option value={NEW_SECTION}>+ New section…</option>
+                  </select>
+                  {t.section_id === NEW_SECTION ? (
+                    <input className="input" placeholder="New section name" value={t.new_section_name}
+                      onChange={e => setTarget(loc.location_id, i, { new_section_name: e.target.value })} />
+                  ) : (
+                    <select className="input" value={t.after_item_id}
+                      onChange={e => setTarget(loc.location_id, i, { after_item_id: e.target.value })}>
+                      <option value="">End of section</option>
+                      {secItems.filter(it => it.product_id !== Number(productId)).map(it => (
+                        <option key={it.id} value={it.id}>After {it.product_name}</option>
+                      ))}
+                    </select>
+                  )}
+                </div>
+              )}
+              {tpl && unitChips(t.unit_ids || [], ids => setTarget(loc.location_id, i, { unit_ids: ids }))}
+            </div>
+          )
+        })}
+        {canAddRow && (
+          <button type="button" className="pcs-link pcs-add-row" onClick={() => addTargetRow(loc)}>+ Another count sheet</button>
         )}
       </div>
     )

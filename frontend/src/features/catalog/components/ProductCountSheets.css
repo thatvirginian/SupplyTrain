@@ -52,6 +52,13 @@
 }
 .pcs-target .input { font-size: 0.78rem; padding: 0.3rem 0.4rem; }
 .pcs-target-store { font-weight: 600; font-size: 0.8rem; }
+.pcs-target-head { display: flex; justify-content: space-between; align-items: baseline; gap: 0.5rem; }
+.pcs-target-sheet {
+  display: flex; flex-direction: column; gap: 0.35rem; padding-top: 0.4rem; border-top: 1px dashed var(--border-light);
+}
+.pcs-target-head + .pcs-target-sheet { border-top: 0; padding-top: 0; }
+.pcs-row-x { flex: 0 0 auto !important; }
+.pcs-add-row { align-self: flex-start; }
 .pcs-target-row { display: flex; gap: 0.4rem; }
 .pcs-target-row > * { flex: 1 1 0; min-width: 0; }
 .pcs-unit-line { display: flex; flex-direction: column; gap: 0.3rem; font-size: 0.8rem; }
