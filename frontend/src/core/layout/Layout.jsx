@@ -201,27 +201,33 @@ export default function Layout() {
               <NavItem to="/production-templates" label="Prod Templates" icon="⊠" collapsed={collapsed} />
             )}
             {isCommissaryOnly && <>
-              <NavItem to="/orders/history"  label="Order History"   icon="◷" collapsed={collapsed} />
-              <NavItem to="/transfers"       label="Transfers"       icon="⇆" collapsed={collapsed} />
-              <NavItem to="/inventory"       label="Inventories"     icon="⧉" collapsed={collapsed} />
-              <NavItem to="/inventory/daily" label="Daily Inventory" icon="▦" collapsed={collapsed} />
+              <NavItem to="/orders/history"    label="Order History"     icon="◷" collapsed={collapsed} />
+              <NavItem to="/transfers"         label="Transfers"         icon="⇆" collapsed={collapsed} />
+              <NavItem to="/inventory"         label="Take Inventory"    icon="⧉" collapsed={collapsed} end />
+              <NavItem to="/inventory/history" label="Inventory History" icon="▧" collapsed={collapsed} />
+              <NavItem to="/inventory/daily"   label="Daily Inventory"   icon="▦" collapsed={collapsed} />
             </>}
           </>}
 
+          {/* Grouped by what things are. A scheduled order is the count sheet: submitting it
+              creates the orders (order_type 'scheduled') and saves the count as an inventory. */}
           {!isCommissaryOnly && <>
-            {!collapsed && <div className="nav-section-label">Inventory</div>}
-            <NavItem to="/count-sheets"   label="Order Sheet"    icon="≡" collapsed={collapsed} />
-            <NavItem to="/orders/history" label="Order History"  icon="◷" collapsed={collapsed} />
+            {!collapsed && <div className="nav-section-label">Orders</div>}
+            <NavItem to="/count-sheets"   label="Scheduled Order"   icon="≡" collapsed={collapsed} />
             {isStoreUser && (
               <NavItem to="/orders/new"   label="Unscheduled Order" icon="✚" collapsed={collapsed} />
             )}
-            <NavItem to="/transfers"      label="Transfers"      icon="⇆" collapsed={collapsed} />
-            <NavItem to="/inventory"      label="Inventories"    icon="⧉" collapsed={collapsed} />
-            <NavItem to="/inventory/daily" label="Daily Inventory" icon="▦" collapsed={collapsed} />
+            <NavItem to="/orders/history" label="Order History"     icon="◷" collapsed={collapsed} />
+            <NavItem to="/transfers"      label="Transfers"         icon="⇆" collapsed={collapsed} />
+
+            {!collapsed && <div className="nav-section-label">Inventory</div>}
+            <NavItem to="/inventory"         label="Take Inventory"    icon="⧉" collapsed={collapsed} end />
+            <NavItem to="/inventory/history" label="Inventory History" icon="▧" collapsed={collapsed} />
+            <NavItem to="/inventory/daily"   label="Daily Inventory"   icon="▦" collapsed={collapsed} />
           </>}
 
           {isManager && <>
-            {!collapsed && <div className="nav-section-label">Usage</div>}
+            {!collapsed && <div className="nav-section-label">Reports</div>}
             <NavItem to="/usage"           label="Usage Report"   icon="∿" collapsed={collapsed} end />
             <NavItem to="/usage/par-check" label="Par Check"      icon="⊿" collapsed={collapsed} />
           </>}

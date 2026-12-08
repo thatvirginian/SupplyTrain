@@ -98,7 +98,7 @@ export default function OrderSheetHomePage() {
     <div className="page">
       <div className="page-header">
         <div>
-          <h1 className="page-title">Count Sheets</h1>
+          <h1 className="page-title">Scheduled Orders</h1>
           <p className="page-subtitle">Select a sheet to begin counting</p>
         </div>
       </div>
