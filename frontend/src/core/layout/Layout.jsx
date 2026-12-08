@@ -167,7 +167,13 @@ export default function Layout() {
           {isAdmin && <>
             {!collapsed && <div className="nav-section-label">Admin</div>}
             <NavItem to="/dashboard"             label="Dashboard"       icon="◈" collapsed={collapsed} />
-            <NavItem to="/sheet-templates"       label="Order Templates" icon="☰" collapsed={collapsed} />
+            <NavGroup id="templates" label="Templates" icon="◧" collapsed={collapsed}
+              paths={['/sheet-templates', '/inventory-templates', '/production-templates', '/comm-order-templates']}>
+              <NavItem to="/sheet-templates"      label="Count Sheets"      icon="☰" collapsed={collapsed} />
+              <NavItem to="/inventory-templates"  label="Inventory"         icon="⧈" collapsed={collapsed} />
+              <NavItem to="/production-templates" label="Production"        icon="⊠" collapsed={collapsed} />
+              <NavItem to="/comm-order-templates" label="Commissary Orders" icon="⊡" collapsed={collapsed} />
+            </NavGroup>
             <NavGroup id="catalog" label="Catalog" icon="◰" collapsed={collapsed}
               paths={['/products', '/vendor-items', '/vendors', '/categories', '/units']}>
               <NavItem to="/products"            label="Products"        icon="⊞" collapsed={collapsed} />
@@ -176,10 +182,13 @@ export default function Layout() {
               <NavItem to="/categories"          label="Categories"      icon="◫" collapsed={collapsed} />
               <NavItem to="/units"               label="Units"           icon="⚖" collapsed={collapsed} />
             </NavGroup>
-            <NavItem to="/mapping"               label="Toast Mapping"   icon="⇄" collapsed={collapsed} />
-            <NavItem to="/par-levels"            label="Par Levels"      icon="⌆" collapsed={collapsed} />
-            <NavItem to="/inventory-templates"   label="Inv Templates"   icon="⧈" collapsed={collapsed} />
-            <NavItem to="/operators"             label="Employee PINs"   icon="☺" collapsed={collapsed} />
+            <NavGroup id="setup" label="Setup" icon="⚙" collapsed={collapsed}
+              paths={['/par-levels', '/storage-areas', '/operators', '/mapping']}>
+              <NavItem to="/par-levels"           label="Par Levels"        icon="⌆" collapsed={collapsed} />
+              <NavItem to="/storage-areas"        label="Storage Areas"     icon="⌂" collapsed={collapsed} />
+              <NavItem to="/operators"            label="Employee PINs"     icon="☺" collapsed={collapsed} />
+              <NavItem to="/mapping"              label="Toast Mapping"     icon="⇄" collapsed={collapsed} />
+            </NavGroup>
           </>}
 
           {isCommUser && <>
@@ -187,14 +196,9 @@ export default function Layout() {
             <NavItem to="/production"            label="Production"      icon="⚒" collapsed={collapsed} />
             <NavItem to="/production-plan"       label="Production Plan" icon="▤" collapsed={collapsed} />
             <NavItem to="/commissary-stock"      label="Comm Stock"      icon="▥" collapsed={collapsed} />
-            {(isAdmin || isCommGM) && (
+            {/* Admins reach templates and Storage Areas under Admin → Templates / Setup */}
+            {isCommGM && !isAdmin && (
               <NavItem to="/production-templates" label="Prod Templates" icon="⊠" collapsed={collapsed} />
-            )}
-            {isAdmin && (
-              <NavItem to="/comm-order-templates" label="Comm Templates" icon="⊡" collapsed={collapsed} />
-            )}
-            {isAdmin && (
-              <NavItem to="/storage-areas"        label="Storage Areas"  icon="⌂" collapsed={collapsed} />
             )}
             {isCommissaryOnly && <>
               <NavItem to="/orders/history"  label="Order History"   icon="◷" collapsed={collapsed} />
