@@ -36,6 +36,42 @@
   margin-top: 0.4rem;
 }
 
+/* New transfer: header card (stores · date · reason, then notes) above full-width items */
+.xfer-head {
+  display:        flex;
+  flex-direction: column;
+  gap:            0.6rem;
+  padding:        0.85rem 1.25rem;
+  margin-bottom:  1rem;
+}
+.xfer-head .form-group { margin: 0; min-width: 0; }
+.xfer-head-row {
+  display:     flex;
+  flex-wrap:   wrap;
+  align-items: flex-end;
+  gap:         0.75rem 1.5rem;
+}
+.xfer-head-stores {
+  display:     flex;
+  align-items: flex-end;
+  gap:         0.5rem;
+  flex:        2 1 420px;
+}
+.xfer-head-stores > .form-group { flex: 1 1 0; }
+.xfer-head-stores .xfer-swap    { align-self: flex-end; margin-bottom: 0.15rem; }
+.xfer-head-when {
+  display:               grid;
+  grid-template-columns: 160px 170px;
+  gap:                   0.75rem;
+  flex:                  0 1 auto;
+}
+
+@media (max-width: 600px) {
+  .xfer-head        { padding: 0.75rem; }
+  .xfer-head-stores { flex-basis: 100%; }
+  .xfer-head-when   { grid-template-columns: 1fr 1fr; width: 100%; }
+}
+
 /* Sending / receiving toggle on the new transfer page */
 .xfer-direction {
   display:       grid;

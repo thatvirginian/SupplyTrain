@@ -110,80 +110,79 @@ export default function TransferNewPage() {
 
       {error && <div className="alert alert-error" style={{ marginBottom: '1rem' }}>{error}</div>}
 
-      <div className="xfer-new-grid">
-        <div className="card">
-          <div className="card-header"><h2 className="card-title">Transfer</h2></div>
-          <div className="card-body xfer-form">
-            {isAdmin ? (
-              <>
-                <div className="form-group">
-                  <label className="form-label">From (sending)</label>
-                  <select className="input" value={fromLoc} onChange={e => setFromLoc(e.target.value)}>
-                    <option value="">Choose a store…</option>
-                    {storeOptions(toLoc)}
-                  </select>
-                </div>
-                <button type="button" className="btn btn-ghost btn-sm xfer-swap" title="Swap"
-                  onClick={() => { setFromLoc(toLoc); setToLoc(fromLoc) }}>⇅</button>
-                <div className="form-group">
-                  <label className="form-label">To (receiving)</label>
-                  <select className="input" value={toLoc} onChange={e => setToLoc(e.target.value)}>
-                    <option value="">Choose a store…</option>
-                    {storeOptions(fromLoc)}
-                  </select>
-                </div>
-              </>
-            ) : (
-              <>
-                <div className="form-group">
-                  <label className="form-label">{myName || 'Your store'} is</label>
-                  <div className="xfer-direction">
-                    <button type="button" className={sending ? 'is-active' : ''} onClick={() => setSending(true)}>
-                      Sending
-                    </button>
-                    <button type="button" className={!sending ? 'is-active' : ''} onClick={() => setSending(false)}>
-                      Receiving
-                    </button>
-                  </div>
-                </div>
-                <div className="form-group">
-                  <label className="form-label">{sending ? 'Sending to' : 'Receiving from'}</label>
-                  <select className="input" value={otherLoc} onChange={e => setOtherLoc(e.target.value)}>
-                    <option value="">Choose a store…</option>
-                    {storeOptions(myLoc)}
-                  </select>
-                </div>
-              </>
-            )}
-
-            <div className="form-row">
+      {/* Header: stores, date, reason, notes. Items get the full width below. */}
+      <div className="card xfer-head">
+        <div className="xfer-head-row">
+          {isAdmin ? (
+            <div className="xfer-head-stores">
               <div className="form-group">
-                <label className="form-label">Date</label>
-                <input className="input" type="date" value={date} onChange={e => setDate(e.target.value)} />
+                <label className="form-label">From (sending)</label>
+                <select className="input" value={fromLoc} onChange={e => setFromLoc(e.target.value)}>
+                  <option value="">Choose a store…</option>
+                  {storeOptions(toLoc)}
+                </select>
               </div>
+              <button type="button" className="btn btn-ghost btn-sm xfer-swap" title="Swap"
+                onClick={() => { setFromLoc(toLoc); setToLoc(fromLoc) }}>⇄</button>
               <div className="form-group">
-                <label className="form-label">Reason</label>
-                <select className="input" value={reason} onChange={e => setReason(e.target.value)}>
-                  {TRANSFER_REASONS.map(r => <option key={r.value} value={r.value}>{r.label}</option>)}
+                <label className="form-label">To (receiving)</label>
+                <select className="input" value={toLoc} onChange={e => setToLoc(e.target.value)}>
+                  <option value="">Choose a store…</option>
+                  {storeOptions(fromLoc)}
                 </select>
               </div>
             </div>
+          ) : (
+            <div className="xfer-head-stores">
+              <div className="form-group">
+                <label className="form-label">{myName || 'Your store'} is</label>
+                <div className="xfer-direction">
+                  <button type="button" className={sending ? 'is-active' : ''} onClick={() => setSending(true)}>
+                    Sending
+                  </button>
+                  <button type="button" className={!sending ? 'is-active' : ''} onClick={() => setSending(false)}>
+                    Receiving
+                  </button>
+                </div>
+              </div>
+              <div className="form-group">
+                <label className="form-label">{sending ? 'Sending to' : 'Receiving from'}</label>
+                <select className="input" value={otherLoc} onChange={e => setOtherLoc(e.target.value)}>
+                  <option value="">Choose a store…</option>
+                  {storeOptions(myLoc)}
+                </select>
+              </div>
+            </div>
+          )}
+
+          <div className="xfer-head-when">
             <div className="form-group">
-              <label className="form-label">Notes</label>
-              <textarea className="input" placeholder="Who is driving it over, anything to know"
-                value={notes} onChange={e => setNotes(e.target.value)} />
+              <label className="form-label">Date</label>
+              <input className="input" type="date" value={date} onChange={e => setDate(e.target.value)} />
+            </div>
+            <div className="form-group">
+              <label className="form-label">Reason</label>
+              <select className="input" value={reason} onChange={e => setReason(e.target.value)}>
+                {TRANSFER_REASONS.map(r => <option key={r.value} value={r.value}>{r.label}</option>)}
+              </select>
             </div>
           </div>
         </div>
 
-        <div className="card">
-          <div className="card-header">
-            <h2 className="card-title">Items</h2>
-            <span className="xfer-count">{payload.length} with a quantity</span>
-          </div>
-          <div className="card-body">
-            <TransferItemsEditor lines={lines} onChange={setLines} toLocationId={to} toName={toName} />
-          </div>
+        <div className="form-group">
+          <label className="form-label">Notes</label>
+          <input className="input" placeholder="Who is driving it over, anything to know"
+            value={notes} onChange={e => setNotes(e.target.value)} />
+        </div>
+      </div>
+
+      <div className="card">
+        <div className="card-header">
+          <h2 className="card-title">Items</h2>
+          <span className="xfer-count">{payload.length} with a quantity</span>
+        </div>
+        <div className="card-body">
+          <TransferItemsEditor lines={lines} onChange={setLines} toLocationId={to} toName={toName} />
         </div>
       </div>
 
