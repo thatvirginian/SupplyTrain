@@ -189,6 +189,8 @@ def copy_sheet_entries(conn, inventory_submission_id, sheet_submission_id, user)
     Copy an order sheet's on-hand lines onto the inventory it created, so the
     inventory shows the units that were counted. Lines that could not be
     converted to base units are skipped (they are not part of the on-hand total).
+    A product counted in several sections of the sheet (one sheet_entries row per
+    section) becomes one line per unit: the sections added together.
     """
     conn.execute(text("""
         INSERT INTO inventory_count_entries (
@@ -196,13 +198,14 @@ def copy_sheet_entries(conn, inventory_submission_id, sheet_submission_id, user)
             quantity, base_quantity, base_unit_id, entered_by
         )
         SELECT :inv_id, se.product_id, se.unit_id,
-               se.quantity, se.base_quantity, se.base_unit_id, :user
+               SUM(se.quantity), SUM(se.base_quantity), MAX(se.base_unit_id), :user
         FROM sheet_entries se
         WHERE se.submission_id = :sheet_id
           AND se.unit_id       IS NOT NULL
           AND se.quantity      IS NOT NULL AND se.quantity >= 0
           AND se.base_quantity IS NOT NULL
           AND se.base_unit_id  IS NOT NULL
+        GROUP BY se.product_id, se.unit_id
     """), {'inv_id': inventory_submission_id, 'sheet_id': sheet_submission_id, 'user': user})
 
 

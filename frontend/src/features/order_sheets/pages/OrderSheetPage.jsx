@@ -6,6 +6,9 @@ import { NumericInput } from '../../../core/components/NumericInput.jsx'
 import { toDateInputValue } from '../../../core/utils/dateUtils.js'
 import '../../../core/styles/count-entry-sheet.css'
 
+// One box = one section × product × unit
+const entryKey = (sectionId, productId, unitId) => `${sectionId}_${productId}_${unitId}`
+
 export default function OrderSheetPage() {
   const { submissionId } = useParams()
   const navigate         = useNavigate()
@@ -19,8 +22,11 @@ export default function OrderSheetPage() {
   const [submitting,  setSubmitting]  = useState(false)
   const [saved,       setSaved]       = useState(false)
 
-  // entries: { `${product_id}_${unit_id}`: quantity }
+  // entries: { `${section_id}_${product_id}_${unit_id}`: quantity }
+  // A product can be counted in several sections: each has its own boxes, and
+  // on hand (for the order) is all of them added together.
   const [entries, setEntries] = useState({})
+  const savedKeysRef = useRef(new Set())   // boxes that had a saved count when loaded
 
   // Collapsible sections
   const [collapsedSections, setCollapsedSections] = useState(new Set())
@@ -54,22 +60,18 @@ export default function OrderSheetPage() {
         setExpectedDate(d.toISOString().split('T')[0])
       }
 
-      // Pre-populate entries from saved data — keyed by product_id_unit_id
+      // Pre-populate entries from saved data — keyed by section_product_unit
       const saved = {}
       res.data.sections?.forEach(section => {
         section.items?.forEach(item => {
           item.count_units?.forEach(cu => {
             if (cu.saved_quantity != null) {
-              saved[`${item.product_id}_${cu.unit_id}`] = String(cu.saved_quantity)
+              saved[entryKey(section.id, item.product_id, cu.unit_id)] = String(cu.saved_quantity)
             }
           })
-          // Also check item.entry for backwards compatibility
-          if (item.entry?.quantity != null) {
-            const key = `${item.product_id}_${item.entry.unit_id}`
-            if (!saved[key]) saved[key] = String(item.entry.quantity)
-          }
         })
       })
+      savedKeysRef.current = new Set(Object.keys(saved))
       setEntries(saved)
 
     } catch (e) {
@@ -82,20 +84,20 @@ export default function OrderSheetPage() {
   useEffect(() => { fetchSubmission() }, [fetchSubmission])
 
   // ── Entry change ───────────────────────────────────────────────────────────
-  const handleChange = (productId, unitId, value) => {
-    const key = `${productId}_${unitId}`
+  const handleChange = (sectionId, productId, unitId, value) => {
+    const key = entryKey(sectionId, productId, unitId)
     setEntries(e => ({ ...e, [key]: value }))
     touchedRef.current.add(key)
   }
 
   // ── Paste cascade — paste a column from Excel and fill down ────────────────
-  const handlePaste = (e, productId, unitId) => {
+  const handlePaste = (e, sectionId, productId, unitId) => {
     const text = e.clipboardData.getData('text')
     const values = text.split(/\r\n|\r|\n|\t/).map(v => v.trim()).filter(v => v !== '')
     if (values.length <= 1) return
     e.preventDefault()
     const inputs = Array.from(document.querySelectorAll('.sheet-count-input'))
-    const startKey = `${productId}_${unitId}`
+    const startKey = entryKey(sectionId, productId, unitId)
     const startIdx = inputs.findIndex(el => el.dataset.key === startKey)
     if (startIdx === -1) return
     const newEntries = {}
@@ -123,6 +125,13 @@ export default function OrderSheetPage() {
   }
   const fmt = (n) => Math.round(n * 100) / 100
 
+  // Where each product is counted on this sheet: [{ sectionId, item }] (one per section)
+  const placementMap = {}
+  submission?.sections?.forEach(section => section.items?.forEach(it => {
+    (placementMap[it.product_id] ||= []).push({ sectionId: section.id, item: it })
+  }))
+  const placementsOf = (productId) => placementMap[productId] || []
+
   const getOrderQty = (item) => {
     // Submitted sheet: the order as it was made (server snapshot)
     if (item.saved_order) {
@@ -132,15 +141,15 @@ export default function OrderSheetPage() {
     // A par of 0 is a real par (order nothing); only a missing par skips the calculation
     if (!par || par.par_qty == null) return { qty: null, unit: null, needsConversion: false }
 
-    const units = item.count_units || []
+    // Every box of this product on the sheet, in every section it's counted in
+    const boxes = placementsOf(item.product_id).flatMap(pl =>
+      (pl.item.count_units || []).map(cu => ({ cu, value: parseFloat(entries[entryKey(pl.sectionId, item.product_id, cu.unit_id)]) || 0 })))
     const vi    = item.vendor_item
 
     // Everything in base units, then the vendor's order unit (as on submit)
-    if (par.to_base != null && units.every(cu => cu.to_base != null)) {
+    if (par.to_base != null && boxes.every(b => b.cu.to_base != null)) {
       let onHandBase = 0
-      units.forEach(cu => {
-        onHandBase += (parseFloat(entries[`${item.product_id}_${cu.unit_id}`]) || 0) * cu.to_base
-      })
+      boxes.forEach(b => { onHandBase += b.value * b.cu.to_base })
       const shortBase = Math.max(0, par.par_qty * par.to_base - onHandBase)
       if (vi && vi.order_to_base) {
         return {
@@ -153,14 +162,12 @@ export default function OrderSheetPage() {
     }
 
     // Without conversions: only when counted in the par unit
-    const allMatchPar = units.every(cu => cu.unit_id === par.unit_id)
+    const allMatchPar = boxes.every(b => b.cu.unit_id === par.unit_id)
     if (!allMatchPar) {
       return { qty: null, unit: par.unit_name, needsConversion: true }
     }
     let totalOnHand = 0
-    units.forEach(cu => {
-      totalOnHand += parseFloat(entries[`${item.product_id}_${cu.unit_id}`]) || 0
-    })
+    boxes.forEach(b => { totalOnHand += b.value })
     return { qty: fmt(Math.max(0, par.par_qty - totalOnHand)), unit: par.unit_name, needsConversion: false }
   }
 
@@ -168,19 +175,23 @@ export default function OrderSheetPage() {
   const handleSave = async () => {
     setSaving(true)
     try {
-      // Build entries — one per product per unit
+      // Build entries — one per section per product per unit. A box emptied
+      // after it was saved is sent as null so its saved count is removed.
       const entryList = []
       submission.sections?.forEach(section => {
         section.items?.forEach(item => {
           item.count_units?.forEach(cu => {
-            const key = `${item.product_id}_${cu.unit_id}`
+            const key = entryKey(section.id, item.product_id, cu.unit_id)
             const qty = entries[key]
             if (qty !== undefined && qty !== '') {
               entryList.push({
+                section_id: section.id,
                 product_id: item.product_id,
                 quantity:   parseFloat(qty),
                 unit_id:    cu.unit_id,
               })
+            } else if (savedKeysRef.current.has(key)) {
+              entryList.push({ section_id: section.id, product_id: item.product_id, quantity: null, unit_id: cu.unit_id })
             }
           })
         })
@@ -189,6 +200,8 @@ export default function OrderSheetPage() {
       await axios.put(`/api/sheet-submissions/${submissionId}`, { entries: entryList })
       setSaved(true)
       touchedRef.current.clear()
+      savedKeysRef.current = new Set(entryList.filter(e => e.quantity !== null)
+        .map(e => entryKey(e.section_id, e.product_id, e.unit_id)))
       setTimeout(() => setSaved(false), 2000)
     } catch (e) {
       console.error('Failed to save draft', e)
@@ -328,7 +341,7 @@ export default function OrderSheetPage() {
             const isCollapsed  = collapsedSections.has(section.id)
             const filledCount  = section.items?.filter(item =>
               item.count_units?.some(cu => {
-                const v = entries[`${item.product_id}_${cu.unit_id}`]
+                const v = entries[entryKey(section.id, item.product_id, cu.unit_id)]
                 return v !== undefined && v !== ''
               })
             ).length || 0
@@ -355,7 +368,14 @@ export default function OrderSheetPage() {
 
                     {/* Item Header containing Name, Par, and Order Summary */}
                     <div className="sheet-item-header">
-                      <div className="sheet-item-name">{item.product_name}</div>
+                      <div className="sheet-item-name">
+                        {item.product_name}
+                        {item.also_in?.length > 0 && (
+                          <div className="sheet-item-also" style={{ fontSize: '0.7rem', fontWeight: 400, color: 'var(--text-muted)', marginTop: '0.15rem' }}>
+                            Also counted in {item.also_in.join(', ')} · order is for the total
+                          </div>
+                        )}
+                      </div>
 
                       <div className="sheet-item-header-metrics">
                         <div className="sheet-count-par">
@@ -382,7 +402,7 @@ export default function OrderSheetPage() {
                     </div>
 
                     {item.count_units?.map((cu) => {
-                      const key = `${item.product_id}_${cu.unit_id}`
+                      const key = entryKey(section.id, item.product_id, cu.unit_id)
                       const qty = entries[key] ?? ''
 
                       return (
@@ -396,8 +416,8 @@ export default function OrderSheetPage() {
                               value={qty}
                               disabled={isSubmitted}
                               data-key={key}
-                              onChange={e => handleChange(item.product_id, cu.unit_id, e.target.value)}
-                              onPaste={e => handlePaste(e, item.product_id, cu.unit_id)}
+                              onChange={e => handleChange(section.id, item.product_id, cu.unit_id, e.target.value)}
+                              onPaste={e => handlePaste(e, section.id, item.product_id, cu.unit_id)}
                             />
                           </div>
                         </div>

@@ -81,6 +81,22 @@ def _base_factors(conn, product_ids):
     return to_base
 
 
+_ENTRIES_HAVE_SECTION = False
+
+
+def _entries_have_section(conn):
+    """True once sheet_entries has section_id (database/2026-12-08_sheet_entries_section.sql).
+    Until then counts are kept per product + unit, as before. Checked again
+    while it's missing, so running the script needs no restart."""
+    global _ENTRIES_HAVE_SECTION
+    if not _ENTRIES_HAVE_SECTION:
+        _ENTRIES_HAVE_SECTION = bool(conn.execute(text("""
+            SELECT 1 FROM information_schema.columns
+            WHERE table_schema = 'public' AND table_name = 'sheet_entries' AND column_name = 'section_id'
+        """)).fetchone())
+    return _ENTRIES_HAVE_SECTION
+
+
 @bp.route('/sheet-submissions', methods=['GET'])
 @store_required
 def list_sheet_submissions():
@@ -265,9 +281,12 @@ def get_sheet_submission(submission_id):
             ORDER BY sec.sort_order, ssi.sort_order
         """), {'template_id': submission['template_id']}).mappings().all()
 
-        # Existing entries for this submission — one per product per unit
-        entries = conn.execute(text("""
+        # Existing entries for this submission — one per product per unit per
+        # section (section_id NULL: saved before sections were kept)
+        has_section = _entries_have_section(conn)
+        entries = conn.execute(text(f"""
             SELECT
+                {'se.section_id,' if has_section else 'NULL::int AS section_id,'}
                 se.product_id,
                 se.quantity,
                 se.unit_id,
@@ -399,8 +418,18 @@ def get_sheet_submission(submission_id):
     # Build entry map: (product_id, unit_id) → entry
     entry_map = {}
     for e in entries:
-        key = (e['product_id'], e['unit_id'])
+        key = (e['product_id'], e['unit_id'], e['section_id'])
         entry_map[key] = dict(e)
+
+    # A product can be in several sections; each section has its own boxes.
+    # A count saved before sections were kept (section NULL) shows in the
+    # product's first section.
+    first_section_of, sections_of = {}, {}
+    for row in sections:
+        first_section_of.setdefault(row['product_id'], row['section_id'])
+        names = sections_of.setdefault(row['product_id'], [])
+        if row['section_name'] not in names:
+            names.append(row['section_name'])
 
     # Build count units map for submission items
     with get_engine().connect() as conn2:
@@ -448,8 +477,9 @@ def get_sheet_submission(submission_id):
         # Merge saved quantities into count units
         base_uid = row['base_unit_id']
         for cu in item_count_units:
-            key   = (pid, cu['unit_id'])
-            saved = entry_map.get(key)
+            saved = entry_map.get((pid, cu['unit_id'], sid))
+            if saved is None and first_section_of.get(pid) == sid:
+                saved = entry_map.get((pid, cu['unit_id'], None))
             cu['saved_quantity'] = float(saved['quantity']) if saved and saved['quantity'] is not None else None
             # base units in one of this unit, so the page can preview the order
             cu['to_base'] = to_base(pid, cu['unit_id'], base_uid) if to_base else None
@@ -482,6 +512,9 @@ def get_sheet_submission(submission_id):
             'saved_order':     saved_order.get(pid),
             'available_units': available_units.get(pid, []),
             'vendor_item':     vi,
+            # other sections of this sheet the product is also counted in
+            # (on hand = all of them added together)
+            'also_in':         [n for n in sections_of.get(pid, []) if n != row['section_name']],
         })
 
     result = dict(submission)
@@ -575,7 +608,11 @@ def sheet_submission_pdf(submission_id):
         except Exception:
             dow = None
 
-        sections_raw = conn.execute(text("""
+        # Each section shows the count typed in it (a count saved before
+        # sections were kept shows wherever the product is)
+        section_match = ('AND COALESCE(se.section_id, sec.id) = sec.id'
+                         if _entries_have_section(conn) else '')
+        sections_raw = conn.execute(text(f"""
             SELECT
                 sec.id         AS section_id,
                 sec.name       AS section_name,
@@ -603,6 +640,7 @@ def sheet_submission_pdf(submission_id):
             LEFT JOIN sheet_entries se
                 ON se.submission_id = :submission_id
                 AND se.product_id   = p.id
+                {section_match}
             LEFT JOIN units u_se ON se.unit_id = u_se.id
             LEFT JOIN product_par_levels ppl_dow
                 ON ppl_dow.product_id   = p.id
@@ -878,6 +916,9 @@ def sheet_submission_pdf(submission_id):
 def save_draft_entries(submission_id):
     """
     Save draft entries. Batched version — 3 queries regardless of entry count.
+    entries: [{product_id, unit_id, quantity, section_id}]. One count per product,
+    unit and section (a product can be counted in several sections; on hand is
+    their sum). quantity null = the box was emptied: its saved count is removed.
     """
     data    = request.get_json(force=True)
     entries = data.get('entries', [])
@@ -897,16 +938,47 @@ def save_draft_entries(submission_id):
         return jsonify({'error': 'This sheet has been submitted. To correct its on-hand '
                                  'counts, edit the inventory it created.'}), 400
 
-    # Filter valid entries
+    # Boxes with a number are saved; a box emptied after it was saved comes as
+    # quantity null and removes that saved count.
+    def _sec(e):
+        v = e.get('section_id')
+        return int(v) if v not in (None, '') else None
+
     valid = [
         e for e in entries
-        if e.get('product_id') and e.get('quantity') is not None and e.get('unit_id')
+        if e.get('product_id') and e.get('quantity') not in (None, '') and e.get('unit_id')
     ]
-    if not valid:
+    cleared = [
+        e for e in entries
+        if e.get('product_id') and e.get('quantity') in (None, '') and e.get('unit_id')
+    ]
+    if not valid and not cleared:
         return jsonify({'status': 'ok'})
 
     try:
         with get_engine().begin() as conn:
+            has_section = _entries_have_section(conn)
+
+            if cleared:
+                if has_section:
+                    conn.execute(text("""
+                        DELETE FROM sheet_entries
+                        WHERE submission_id = :submission_id AND product_id = :product_id
+                          AND unit_id = :unit_id AND COALESCE(section_id, 0) = COALESCE(:section_id, 0)
+                    """), [{'submission_id': submission_id, 'product_id': e['product_id'],
+                            'unit_id': e['unit_id'], 'section_id': _sec(e)} for e in cleared])
+                else:
+                    conn.execute(text("""
+                        DELETE FROM sheet_entries
+                        WHERE submission_id = :submission_id AND product_id = :product_id
+                          AND unit_id = :unit_id
+                    """), [{'submission_id': submission_id, 'product_id': e['product_id'],
+                            'unit_id': e['unit_id']} for e in cleared])
+            if not valid:
+                conn.execute(text("UPDATE sheet_submissions SET updated_at = NOW() WHERE id = :id"),
+                             {'id': submission_id})
+                return jsonify({'status': 'ok'})
+
             product_ids = list({e['product_id'] for e in valid})
             unit_ids    = list({e['unit_id']    for e in valid})
 
@@ -973,6 +1045,7 @@ def save_draft_entries(submission_id):
 
                 rows_to_upsert.append({
                     'submission_id': submission_id,
+                    'section_id':    _sec(e),
                     'product_id':    pid,
                     'quantity':      quantity,
                     'unit_id':       unit_id,
@@ -982,25 +1055,56 @@ def save_draft_entries(submission_id):
                 })
 
             # ── BATCH 3: upsert all entries at once ───────────────────────────
-            conn.execute(text("""
-                INSERT INTO sheet_entries (
-                    submission_id, product_id,
-                    quantity, unit_id,
-                    base_quantity, base_unit_id,
-                    notes
-                ) VALUES (
-                    :submission_id, :product_id,
-                    :quantity, :unit_id,
-                    :base_quantity, :base_unit_id,
-                    :notes
-                )
-                ON CONFLICT (submission_id, product_id, unit_id) DO UPDATE SET
-                    quantity      = EXCLUDED.quantity,
-                    base_quantity = EXCLUDED.base_quantity,
-                    base_unit_id  = EXCLUDED.base_unit_id,
-                    notes         = EXCLUDED.notes,
-                    updated_at    = NOW()
-            """), rows_to_upsert)
+            if has_section:
+                # A count saved before sections were kept (section NULL) is shown in the
+                # product's first section and comes back with that section now: drop the
+                # old row so it isn't counted twice.
+                with_section = list({r['product_id'] for r in rows_to_upsert if r['section_id'] is not None})
+                if with_section:
+                    conn.execute(text("""
+                        DELETE FROM sheet_entries
+                        WHERE submission_id = :id AND section_id IS NULL AND product_id = ANY(:pids)
+                    """), {'id': submission_id, 'pids': with_section})
+                conn.execute(text("""
+                    INSERT INTO sheet_entries (
+                        submission_id, section_id, product_id,
+                        quantity, unit_id,
+                        base_quantity, base_unit_id,
+                        notes
+                    ) VALUES (
+                        :submission_id, :section_id, :product_id,
+                        :quantity, :unit_id,
+                        :base_quantity, :base_unit_id,
+                        :notes
+                    )
+                    ON CONFLICT (submission_id, product_id, unit_id, (COALESCE(section_id, 0))) DO UPDATE SET
+                        quantity      = EXCLUDED.quantity,
+                        base_quantity = EXCLUDED.base_quantity,
+                        base_unit_id  = EXCLUDED.base_unit_id,
+                        notes         = EXCLUDED.notes,
+                        updated_at    = NOW()
+                """), rows_to_upsert)
+            else:
+                # Before the section column exists: one count per product + unit, as before
+                conn.execute(text("""
+                    INSERT INTO sheet_entries (
+                        submission_id, product_id,
+                        quantity, unit_id,
+                        base_quantity, base_unit_id,
+                        notes
+                    ) VALUES (
+                        :submission_id, :product_id,
+                        :quantity, :unit_id,
+                        :base_quantity, :base_unit_id,
+                        :notes
+                    )
+                    ON CONFLICT (submission_id, product_id, unit_id) DO UPDATE SET
+                        quantity      = EXCLUDED.quantity,
+                        base_quantity = EXCLUDED.base_quantity,
+                        base_unit_id  = EXCLUDED.base_unit_id,
+                        notes         = EXCLUDED.notes,
+                        updated_at    = NOW()
+                """), rows_to_upsert)
 
             conn.execute(text("""
                 UPDATE sheet_submissions SET updated_at = NOW() WHERE id = :id
