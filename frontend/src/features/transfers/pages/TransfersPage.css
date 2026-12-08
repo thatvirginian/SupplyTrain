@@ -77,7 +77,7 @@
 /* ── Detail page lines ───────────────────────────────────────────────────── */
 .xfer-lines-row {
   display:               grid;
-  grid-template-columns: 1fr 90px 90px 110px 1.2fr;
+  grid-template-columns: 1fr 80px 90px 90px 110px 1.2fr;
   gap:                   0.5rem;
   align-items:           center;
   padding:               0.55rem 1.25rem;
@@ -133,6 +133,26 @@
 }
 
 @media (max-width: 600px) {
-  .xfer-lines-row { grid-template-columns: 1fr 70px 80px; padding: 0.5rem 0.75rem; }
-  .xfer-lines-row > :nth-child(n+4) { grid-column: 1 / -1; }
+  .xfer-lines-row { grid-template-columns: 1fr 52px 52px 64px; padding: 0.5rem 0.75rem; }
+  .xfer-lines-row > :nth-child(n+5) { grid-column: 1 / -1; }
 }
+
+/* On hand (receiving store's, a record) */
+.xfer-onhand { color: var(--text-secondary); }
+
+/* Vendor filter above the item search */
+.xfer-vendor-filter {
+  display:       flex;
+  align-items:   center;
+  flex-wrap:     wrap;
+  gap:           0.5rem;
+  margin-bottom: 0.6rem;
+}
+.xfer-vendor-filter .form-label { margin: 0; }
+.xfer-vendor-filter select      { max-width: 280px; }
+.xfer-vendor-hint,
+.xfer-onhand-note {
+  font-size: 0.7rem;
+  color:     var(--text-muted);
+}
+.xfer-onhand-note { margin: 0.4rem 0 0; }

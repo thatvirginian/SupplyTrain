@@ -9,7 +9,7 @@ import { useState, useEffect } from 'react'
 import { useNavigate } from 'react-router-dom'
 import axios from 'axios'
 import { useAuth } from '../../../core/auth/AuthContext.js'
-import LineItemEditor from '../../../core/components/LineItemEditor.jsx'
+import TransferItemsEditor from '../components/TransferItemsEditor.jsx'
 import { linesToPayload } from '../../../core/utils/lineItems.js'
 import { TRANSFER_REASONS } from '../transferConstants.js'
 import '../../../core/styles/shared-ui.css'
@@ -57,8 +57,9 @@ export default function TransferNewPage() {
   const from = isAdmin ? fromLoc : (sending ? myLoc : otherLoc)
   const to   = isAdmin ? toLoc   : (sending ? otherLoc : myLoc)
   const myName = locations.find(l => l.store_guid === myLoc)?.location_name
+  const toName = locations.find(l => l.store_guid === to)?.location_name
 
-  const payload = linesToPayload(lines)
+  const payload = linesToPayload(lines, 'on_hand')
   const canSave = from && to && from !== to && payload.length > 0 && !saving
 
   const handleSave = async () => {
@@ -181,12 +182,7 @@ export default function TransferNewPage() {
             <span className="xfer-count">{payload.length} with a quantity</span>
           </div>
           <div className="card-body">
-            <LineItemEditor
-              lines={lines}
-              onChange={setLines}
-              searchUrl="/api/transfers/products"
-              metaFor={p => [p.category_name, p.base_unit && `base: ${p.base_unit}`].filter(Boolean).join(' · ')}
-            />
+            <TransferItemsEditor lines={lines} onChange={setLines} toLocationId={to} toName={toName} />
           </div>
         </div>
       </div>

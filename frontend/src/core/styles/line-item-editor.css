@@ -104,6 +104,11 @@
 
 .line-editor-remove { color: var(--error); }
 
+/* A line with an extra number before Qty (e.g. on hand on transfers) */
+.line-editor-rows.has-extra .line-editor-row { grid-template-columns: 1fr 90px 90px 120px 36px; }
+.line-editor-extra { color: var(--text-secondary); }
+
 @media (max-width: 600px) {
   .line-editor-row { grid-template-columns: 1fr 70px 90px 30px; padding: 0.45rem 0.5rem; }
+  .line-editor-rows.has-extra .line-editor-row { grid-template-columns: 1fr 60px 60px 80px 30px; }
 }

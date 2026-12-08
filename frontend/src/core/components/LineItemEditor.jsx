@@ -12,6 +12,10 @@
 //   metaFor      optional (result) => string shown under a search result
 //   disabled     read-only when true
 //   emptyText    shown when there are no lines
+//   browse       list results without typing (search may be empty), and keep the
+//                list open after adding, e.g. "everything from this vendor"
+//   extraField   optional extra number per line, shown before Qty:
+//                { key: 'on_hand', label: 'On hand' } (line[key])
 // =============================================================================
 import { useState, useEffect } from 'react'
 import axios from 'axios'
@@ -22,6 +26,7 @@ import '../styles/line-item-editor.css'
 export default function LineItemEditor({
   lines, onChange, searchUrl, searchParams = {}, metaFor, disabled = false,
   emptyText = 'No items yet. Search above to add one.',
+  browse = false, extraField = null,
 }) {
   const [search,    setSearch]    = useState('')
   const [results,   setResults]   = useState([])
@@ -30,19 +35,21 @@ export default function LineItemEditor({
   const paramsKey = JSON.stringify(searchParams)
 
   useEffect(() => {
-    if (!debounced || debounced.trim().length < 2) { setResults([]); return }
+    if (!browse && (!debounced || debounced.trim().length < 2)) { setResults([]); return }
     let cancelled = false
     setSearching(true)
-    axios.get(searchUrl, { params: { ...JSON.parse(paramsKey), search: debounced.trim() } })
+    axios.get(searchUrl, { params: { ...JSON.parse(paramsKey), search: (debounced || '').trim() } })
       .then(res => { if (!cancelled) setResults(res.data || []) })
       .catch(() => { if (!cancelled) setResults([]) })
       .finally(() => { if (!cancelled) setSearching(false) })
     return () => { cancelled = true }
-  }, [debounced, searchUrl, paramsKey])
+  }, [debounced, searchUrl, paramsKey, browse])
 
   const addProduct = (p) => {
-    setSearch('')
-    setResults([])
+    if (!browse) {               // browsing a list: keep it open to add more
+      setSearch('')
+      setResults([])
+    }
     if (lines.some(l => l.product_id === p.product_id)) return   // already on the list
     onChange([...lines, {
       product_id:   p.product_id,
@@ -51,6 +58,7 @@ export default function LineItemEditor({
       unit_id:      p.default_unit_id || p.units?.[0]?.id || '',
       units:        p.units || [],
       meta:         metaFor ? metaFor(p) : '',
+      ...(extraField ? { [extraField.key]: '' } : {}),
     }])
   }
 
@@ -65,7 +73,7 @@ export default function LineItemEditor({
     <div className="line-editor">
       {!disabled && (
         <div className="line-editor-search">
-          <input className="input" placeholder="Search products to add…"
+          <input className="input" placeholder={browse ? 'Filter this list…' : 'Search products to add…'}
             value={search} onChange={e => setSearch(e.target.value)} />
           {searching && <span className="line-editor-hint">Searching…</span>}
           {results.length > 0 && (
@@ -82,7 +90,7 @@ export default function LineItemEditor({
               ))}
             </div>
           )}
-          {!searching && search.trim().length >= 2 && debounced === search && results.length === 0 && (
+          {!searching && (browse || search.trim().length >= 2) && debounced === search && results.length === 0 && (
             <span className="line-editor-hint">No matching products.</span>
           )}
         </div>
@@ -91,9 +99,9 @@ export default function LineItemEditor({
       {lines.length === 0 ? (
         <div className="line-editor-empty">{emptyText}</div>
       ) : (
-        <div className="line-editor-rows">
+        <div className={`line-editor-rows ${extraField ? 'has-extra' : ''}`}>
           <div className="line-editor-row line-editor-row-header">
-            <span>Product</span><span>Qty</span><span>Unit</span><span />
+            <span>Product</span>{extraField && <span>{extraField.label}</span>}<span>Qty</span><span>Unit</span><span />
           </div>
           {lines.map((l, idx) => (
             <div key={l.product_id} className="line-editor-row">
@@ -101,6 +109,12 @@ export default function LineItemEditor({
                 <span>{l.product_name}</span>
                 {l.meta && <span className="line-editor-meta">{l.meta}</span>}
               </div>
+              {extraField && (
+                <NumericInput className="input line-editor-qty line-editor-extra" placeholder="—"
+                  value={l[extraField.key] ?? ''} disabled={disabled}
+                  aria-label={`${extraField.label} for ${l.product_name}`}
+                  onChange={e => update(idx, { [extraField.key]: e.target.value })} />
+              )}
               <NumericInput className="input line-editor-qty" placeholder="0"
                 value={l.quantity ?? ''} disabled={disabled}
                 onChange={e => update(idx, { quantity: e.target.value })} />

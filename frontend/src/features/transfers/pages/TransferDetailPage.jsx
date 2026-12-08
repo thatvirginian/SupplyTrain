@@ -12,7 +12,7 @@ import { useState, useEffect, useCallback } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import axios from 'axios'
 import { NumericInput } from '../../../core/components/NumericInput.jsx'
-import LineItemEditor from '../../../core/components/LineItemEditor.jsx'
+import TransferItemsEditor from '../components/TransferItemsEditor.jsx'
 import { linesToPayload } from '../../../core/utils/lineItems.js'
 import { formatDate, formatTimestamp } from '../../../core/utils/dateUtils.js'
 import { TRANSFER_STATUS_BADGE, TRANSFER_REASONS, reasonLabel, capitalize } from '../transferConstants.js'
@@ -75,13 +75,14 @@ export default function TransferDetailPage() {
     setLines(t.items.map(i => ({
       product_id: i.product_id, product_name: i.product_name,
       quantity: fmtQty(i.quantity), unit_id: i.unit_id, units: i.units,
+      on_hand: i.on_hand === null || i.on_hand === undefined ? '' : fmtQty(i.on_hand),
     })))
     setForm({ transfer_date: String(t.transfer_date).slice(0, 10), reason: t.reason || '', notes: t.notes || '' })
     setEditing(true)
   }
 
   const saveEdit = () => {
-    const items = linesToPayload(lines)
+    const items = linesToPayload(lines, 'on_hand')
     if (!items.length) {
       setError('Keep at least one item with a quantity (or cancel the transfer).')
       return
@@ -168,6 +169,9 @@ export default function TransferDetailPage() {
               <select className="input" value={form.reason} onChange={e => setForm(f => ({ ...f, reason: e.target.value }))}>
                 <option value="">—</option>
                 {TRANSFER_REASONS.map(r => <option key={r.value} value={r.value}>{r.label}</option>)}
+                {form.reason && !TRANSFER_REASONS.some(r => r.value === form.reason) && (
+                  <option value={form.reason}>{reasonLabel(form.reason)} (no longer offered)</option>
+                )}
               </select>
             </div>
             <div className="form-group">
@@ -201,8 +205,8 @@ export default function TransferDetailPage() {
 
         {editing ? (
           <div className="card-body">
-            <LineItemEditor lines={lines} onChange={setLines} searchUrl="/api/transfers/products"
-              metaFor={p => p.category_name || ''} />
+            <TransferItemsEditor lines={lines} onChange={setLines}
+              toLocationId={t.to_location_id} toName={t.to_location_name} />
             <div className="xfer-actions">
               <button className="btn btn-ghost" disabled={busy} onClick={() => setEditing(false)}>Discard changes</button>
               <button className="btn btn-primary" disabled={busy} onClick={saveEdit}>
@@ -214,6 +218,7 @@ export default function TransferDetailPage() {
           <>
             <div className="xfer-lines-row xfer-lines-header">
               <span>Product</span>
+              <span style={{ textAlign: 'right' }} title={`${t.to_location_name}'s on hand when written up`}>On hand</span>
               <span style={{ textAlign: 'right' }}>Sent</span>
               <span>Unit</span>
               <span style={{ textAlign: 'right' }}>{receiving || isReceived ? 'Received' : ''}</span>
@@ -230,6 +235,7 @@ export default function TransferDetailPage() {
                       <span className="xfer-base">= {fmtQty(i.base_quantity)} {i.base_unit}</span>
                     )}
                   </span>
+                  <span className="xfer-num xfer-onhand">{i.on_hand === null || i.on_hand === undefined ? '' : fmtQty(i.on_hand)}</span>
                   <span className="xfer-num">{fmtQty(i.quantity)}</span>
                   <span>{i.unit}</span>
                   {receiving ? (

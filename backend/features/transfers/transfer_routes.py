@@ -16,6 +16,7 @@
 #
 # Endpoints in this file:
 #   GET     /api/transfers                       list_transfers
+#   GET     /api/transfers/vendors               list_transfer_vendors
 #   GET     /api/transfers/products              search_transfer_products
 #   POST    /api/transfers                       create_transfer
 #   GET     /api/transfers/<int:transfer_id>     get_transfer
@@ -44,7 +45,10 @@ logger = logging.getLogger(__name__)
 
 bp = Blueprint('transfer_routes', __name__, url_prefix='/api')
 
-REASONS = ('shortage', 'catering', 'event', 'overstock', 'other')
+# Reasons that can be picked. 'overstock' is no longer offered (2026-12-08) but
+# old transfers keep it (the database still allows it).
+REASONS        = ('shortage', 'catering', 'event', 'other')
+LEGACY_REASONS = ('overstock',)
 
 
 class TransferError(Exception):
@@ -107,14 +111,18 @@ def _clean_lines(conn, items):
             pid = int(raw.get('product_id'))
             qty = float(raw.get('quantity') or 0)
             uid = int(raw['unit_id']) if raw.get('unit_id') else None
+            oh  = raw.get('on_hand')
+            oh  = None if oh in (None, '') else float(oh)
         except (TypeError, ValueError):
-            raise TransferError('Every line needs a product and a number quantity')
+            raise TransferError('Every line needs a product and a number quantity (and on hand, if given, a number)')
+        if oh is not None and oh < 0:
+            raise TransferError('On hand cannot be negative')
         if qty <= 0:
             continue
         if pid in seen:
             raise TransferError('A product is listed twice; combine the lines')
         seen.add(pid)
-        lines.append({'product_id': pid, 'quantity': qty, 'unit_id': uid,
+        lines.append({'product_id': pid, 'quantity': qty, 'unit_id': uid, 'on_hand': oh,
                       'notes': (raw.get('notes') or '').strip() or None})
     if not lines:
         raise TransferError('Add at least one item with a quantity')
@@ -141,6 +149,8 @@ def _clean_lines(conn, items):
         l['product_name']  = names[l['product_id']]
         l['base_unit_id']  = base_units[l['product_id']]
         l['base_quantity'] = round(l['quantity'] * f, 4)
+        # The receiving store's on hand, a record only: same unit as the line
+        l['on_hand_base_quantity'] = round(l['on_hand'] * f, 4) if l['on_hand'] is not None else None
         l['sort_order']    = i
     return lines
 
@@ -150,10 +160,10 @@ def _write_lines(conn, transfer_id, lines):
     conn.execute(text("""
         INSERT INTO transfer_items (
             transfer_id, product_id, product_name, quantity, unit_id,
-            base_quantity, base_unit_id, notes, sort_order
+            base_quantity, base_unit_id, on_hand, on_hand_base_quantity, notes, sort_order
         ) VALUES (
             :transfer_id, :product_id, :product_name, :quantity, :unit_id,
-            :base_quantity, :base_unit_id, :notes, :sort_order
+            :base_quantity, :base_unit_id, :on_hand, :on_hand_base_quantity, :notes, :sort_order
         )
     """), [{**l, 'transfer_id': transfer_id} for l in lines])
 
@@ -239,28 +249,112 @@ def list_transfers():
     })
 
 
+def _store_vendor_items_sql(extra_where=''):
+    """
+    For each active product on one of the store's active count sheets: the
+    vendor item the store orders it from, the same rule as submitting an order
+    sheet: the store's own vendor item (location_vendor_items), else the
+    product's active item (lowest id).
+    """
+    return f"""
+        SELECT p.id AS product_id, p.name AS product_name, p.base_unit_id,
+               bu.name AS base_unit, c.name AS category_name,
+               COALESCE(own.vendor_id, dflt.vendor_id)         AS vendor_id,
+               COALESCE(own.order_unit_id, dflt.order_unit_id) AS order_unit_id
+        FROM products p
+        LEFT JOIN units bu              ON bu.id = p.base_unit_id
+        LEFT JOIN product_categories c  ON c.id  = p.category_id
+        LEFT JOIN location_vendor_items lvi
+               ON lvi.product_id = p.id AND lvi.location_id = :location_id
+        LEFT JOIN vendor_items own ON own.id = lvi.vendor_item_id
+        LEFT JOIN LATERAL (
+            SELECT x.vendor_id, x.order_unit_id FROM vendor_items x
+            WHERE x.product_id = p.id AND x.active = TRUE
+            ORDER BY x.id LIMIT 1
+        ) dflt ON own.id IS NULL
+        WHERE p.active = TRUE
+          AND EXISTS (
+              SELECT 1
+              FROM sheet_section_items ssi
+              JOIN sheet_sections ss            ON ss.id = ssi.section_id
+              JOIN sheet_templates st           ON st.id = ss.template_id AND st.active = TRUE
+              JOIN sheet_template_locations stl ON stl.template_id = ss.template_id
+                                               AND stl.location_id = :location_id
+              WHERE ssi.product_id = p.id
+          )
+          {extra_where}
+    """
+
+
+@bp.route('/transfers/vendors', methods=['GET'])
+@staff_required
+def list_transfer_vendors():
+    """
+    ?location_id= (the receiving store): the vendors that store orders from,
+    with how many products it orders from each. For the vendor filter on
+    the transfer's item search.
+    """
+    location_id = request.args.get('location_id')
+    if not location_id:
+        return jsonify([])
+    with get_engine().connect() as conn:
+        rows = conn.execute(text(f"""
+            SELECT v.id, v.name, v.is_commissary, COUNT(*) AS product_count
+            FROM ({_store_vendor_items_sql()}) x
+            JOIN vendors v ON v.id = x.vendor_id
+            GROUP BY v.id, v.name, v.is_commissary
+            ORDER BY v.is_commissary DESC, v.name
+        """), {'location_id': location_id}).mappings().all()
+    return jsonify([dict(r) for r in rows])
+
+
 @bp.route('/transfers/products', methods=['GET'])
 @staff_required
 def search_transfer_products():
-    """Active products matching ?search= (min 2 letters), with the units they can be sent in."""
-    search = (request.args.get('search') or '').strip()
-    if len(search) < 2:
+    """
+    Active products matching ?search= (min 2 letters), with the units they can
+    be sent in.
+    ?vendor_id= &location_id= (the receiving store): only the products that
+    store orders from that vendor; then ?search= may be empty (lists them all).
+    """
+    search      = (request.args.get('search') or '').strip()
+    vendor_id   = request.args.get('vendor_id', type=int)
+    location_id = request.args.get('location_id') or None
+    if vendor_id and not location_id:
+        return jsonify({'error': 'Pick the receiving store first'}), 400
+    if not vendor_id and len(search) < 2:
         return jsonify([])
     with get_engine().connect() as conn:
-        rows = conn.execute(text("""
-            SELECT p.id AS product_id, p.name AS product_name, p.base_unit_id,
-                   bu.name AS base_unit, c.name AS category_name,
-                   vi.order_unit_id
-            FROM products p
-            LEFT JOIN units bu              ON bu.id = p.base_unit_id
-            LEFT JOIN product_categories c  ON c.id  = p.category_id
-            LEFT JOIN vendor_items vi       ON vi.product_id = p.id AND vi.active = TRUE
-            WHERE p.active = TRUE
-              AND (p.name ILIKE :like OR p.internal_name ILIKE :like OR p.sku ILIKE :like)
-            ORDER BY (p.name ILIKE :prefix) DESC, p.name
-            LIMIT 25
-        """), {'like': f'%{search}%', 'prefix': f'{search}%'}).mappings().all()
-        products = [dict(r) for r in rows]
+        if vendor_id:
+            where = 'AND COALESCE(own.vendor_id, dflt.vendor_id) = :vendor_id'
+            if search:
+                where += ' AND (p.name ILIKE :like OR p.internal_name ILIKE :like OR p.sku ILIKE :like)'
+            rows = conn.execute(text(f"""
+                SELECT * FROM ({_store_vendor_items_sql(where)}) x
+                ORDER BY {'(product_name ILIKE :prefix) DESC, ' if search else ''}product_name
+                LIMIT 500
+            """), {'location_id': location_id, 'vendor_id': vendor_id,
+                   'like': f'%{search}%', 'prefix': f'{search}%'}).mappings().all()
+        else:
+            rows = conn.execute(text("""
+                SELECT p.id AS product_id, p.name AS product_name, p.base_unit_id,
+                       bu.name AS base_unit, c.name AS category_name,
+                       vi.order_unit_id
+                FROM products p
+                LEFT JOIN units bu              ON bu.id = p.base_unit_id
+                LEFT JOIN product_categories c  ON c.id  = p.category_id
+                LEFT JOIN vendor_items vi       ON vi.product_id = p.id AND vi.active = TRUE
+                WHERE p.active = TRUE
+                  AND (p.name ILIKE :like OR p.internal_name ILIKE :like OR p.sku ILIKE :like)
+                ORDER BY (p.name ILIKE :prefix) DESC, p.name
+                LIMIT 25
+            """), {'like': f'%{search}%', 'prefix': f'{search}%'}).mappings().all()
+        products = []
+        seen = set()
+        for r in rows:                       # one row per product
+            if r['product_id'] not in seen:
+                seen.add(r['product_id'])
+                products.append(dict(r))
         choices  = load_unit_choices(conn, [p['product_id'] for p in products])
     for p in products:
         p['units'] = choices.get(p['product_id'], [])
@@ -341,6 +435,7 @@ def get_transfer(transfer_id):
                        u.name AS unit, ti.base_quantity, ti.base_unit_id, bu.name AS base_unit,
                        ti.received_quantity, ti.received_base_quantity, ti.received_base_unit_id,
                        rbu.name AS received_base_unit,
+                       ti.on_hand, ti.on_hand_base_quantity,
                        ti.received_note, ti.notes, ti.sort_order
                 FROM transfer_items ti
                 LEFT JOIN units u  ON u.id  = ti.unit_id
@@ -390,7 +485,8 @@ def update_transfer(transfer_id):
                         raise TransferError('Your store must stay the sending or the receiving store', 403)
 
             reason = data.get('reason', t['reason']) or None
-            if reason and reason not in REASONS:
+            # An old transfer may keep a reason that is no longer offered
+            if reason and reason not in REASONS and not (reason in LEGACY_REASONS and reason == t['reason']):
                 raise TransferError(f'Unknown reason: {reason}')
 
             conn.execute(text("""
