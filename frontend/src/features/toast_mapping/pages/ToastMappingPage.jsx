@@ -50,9 +50,9 @@ const errText = (e) => e.response?.data?.error || 'Something went wrong.'
 function TimingLine({ t }) {
   if (!t) return null
   const parts = [
-    ['reading orders', t.orders_s], ['checks', t.checks_s],
-    [`reading sale lines (${num(t.lines, 0)} in ${t.batches} batch${t.batches === 1 ? '' : 'es'})`, t.lines_s],
-    ['building rows', t.build_s], ['translating', t.translate_s], ['other', t.other_s],
+    [`reading sales (${num(t.lines, 0)} lines from ${t.stores} store${t.stores === 1 ? '' : 's'}` +
+     (t.workers > 1 ? `, ${t.workers} at a time; slowest store ${num(t.slowest_store_s, 1)}s)` : ')'), t.read_s],
+    ['translating', t.translate_s], ['other', t.other_s],
   ].filter(([, v]) => v !== undefined)
   return (
     <div className="tm-timing">
@@ -272,10 +272,10 @@ function QueueTab({ onOpenItem, state, setState }) {
   const [error, setError] = useState(null)
 
   // Runs only when asked: it reads every sale of every store for the period.
-  const load = async () => {
+  const load = async (fresh = false) => {
     setBusy(true); setError(null)
     try {
-      const r = await axios.get('/api/toast-map/queue', { params: { days } })
+      const r = await axios.get('/api/toast-map/queue', { params: { days, ...(fresh ? { fresh: 1 } : {}) } })
       setState(st => ({ ...st, data: r.data }))
     } catch (e) {
       setError(errText(e))
@@ -291,14 +291,19 @@ function QueueTab({ onOpenItem, state, setState }) {
           onChange={e => setState({ days: Number(e.target.value), data: null })}>
           {[7, 14, 28].map(d => <option key={d} value={d}>Last {d} days, all stores</option>)}
         </select>
-        <button className="btn btn-primary" onClick={load} disabled={busy}>{busy ? 'Loading…' : 'Load'}</button>
+        <button className="btn btn-primary" onClick={() => load(false)} disabled={busy}>{busy ? 'Loading…' : 'Load'}</button>
         {data && <span className="tm-muted">{num(data.coverage.items_pct, 1)}% of items · {num(data.coverage.options_pct, 1)}% of options mapped · {data.items_on_menu_without_rule} items on the menu have no rule</span>}
       </div>
-      <p className="tm-hint">What sold with no mapping rule, most sold first. Reads every sale in the period, so it runs only when you press Load.</p>
+      <p className="tm-hint">What sold with no mapping rule, most sold first. Reads every sale in the period, so it runs only when you press Load; the answer is kept for 5 minutes.</p>
       {error && <div className="alert alert-error">{error}</div>}
       {data && (
         <>
-          <TimingLine t={data.timing} />
+          {data.cached
+            ? <div className="tm-timing">
+                Saved result from {Math.max(1, Math.round(data.saved_seconds_ago / 60))} min ago (kept 5 minutes).{' '}
+                <button className="btn btn-ghost btn-sm" onClick={() => load(true)} disabled={busy}>Read sales again</button>
+              </div>
+            : <TimingLine t={data.timing} />}
           <div className="table-wrap">
             <table>
               <thead><tr><th>Sold as</th><th>Name</th><th className="tm-num">Sold</th><th>Under</th><th>Same name, mapped</th></tr></thead>

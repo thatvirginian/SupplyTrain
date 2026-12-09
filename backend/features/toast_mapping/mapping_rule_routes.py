@@ -26,11 +26,14 @@
 #   PUT    /api/toast-map/rules/<id>/dates       change_rule_dates {effective_from, preview?}
 #   POST   /api/toast-map/rules/<id>/end         end_rule          {last_day}
 #   DELETE /api/toast-map/rules/<id>             delete_rule       (a mistake; logged)
-#   GET    /api/toast-map/queue                  get_mapping_queue ?days=7 &stores=  (+ timing)
+#   GET    /api/toast-map/queue                  get_mapping_queue ?days=7 &stores= &fresh=1  (+ timing)
+#          the answer is kept QUEUE_CACHE_SECONDS in this process; fresh=1 reads again,
+#          and saving / ending / deleting a rule clears it
 # =============================================================================
 
 import logging
 import os
+import threading
 import time
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
@@ -48,6 +51,15 @@ from features.toast_mapping.theoretical_service import Catalog, Translation, ite
 logger = logging.getLogger(__name__)
 
 bp = Blueprint('mapping_rule_routes', __name__, url_prefix='/api')
+
+QUEUE_CACHE_SECONDS = 300
+_queue_cache = {}                 # (days, stores) -> (saved_at, answer)
+_queue_lock = threading.Lock()
+
+
+def _clear_queue_cache():
+    with _queue_lock:
+        _queue_cache.clear()
 
 STORE_TZ = os.environ.get('STORE_TIMEZONE', 'America/New_York')
 CONTEXTS = ('default', 'menu_group', 'option_group', 'item', 'parent')
@@ -216,6 +228,7 @@ def save_rule():
             return jsonify({'preview': True, **res, 'would': {k: v for k, v in result.items() if k != 'id'}})
         apply(conn)
         trans.commit()
+    _clear_queue_cache()
     return jsonify({'ok': True, **result})
 
 
@@ -258,6 +271,7 @@ def change_rule_dates(rule_id):
             return jsonify({'preview': True, **res})
         apply(conn)
         trans.commit()
+    _clear_queue_cache()
     return jsonify({'ok': True, 'affected_days': {'first_day': lo, 'last_day': hi}})
 
 
@@ -276,6 +290,7 @@ def end_rule(rule_id):
         conn.execute(text("UPDATE toast_map_rules SET effective_to = :t, updated_by = :w, updated_at = now() "
                           "WHERE id = :id"), {'t': last, 'id': rule_id, 'w': _who()})
         log(conn, _who(), 'map_rule', rule_id, 'ended', f'Mapping ends after {last}', {'was': r.effective_to})
+    _clear_queue_cache()
     return jsonify({'ok': True})
 
 
@@ -289,6 +304,7 @@ def delete_rule(rule_id):
         conn.execute(text("DELETE FROM toast_map_rules WHERE id = :id"), {'id': rule_id})
         log(conn, _who(), 'map_rule', rule_id, 'deleted', f"Deleted the mapping for {snap[0].get('toast_name')}",
             {'rule': snap[0]})
+    _clear_queue_cache()
     return jsonify({'ok': True})
 
 
@@ -303,6 +319,12 @@ def get_mapping_queue():
     except ValueError:
         days = 7
     stores = request.args.get('stores')
+    key = (days, stores or 'all')
+    if request.args.get('fresh') != '1':
+        with _queue_lock:
+            hit = _queue_cache.get(key)
+        if hit and time.time() - hit[0] < QUEUE_CACHE_SECONDS:
+            return jsonify({**hit[1], 'cached': True, 'saved_seconds_ago': round(time.time() - hit[0])})
     body = {'stores': stores.split(',') if stores else 'all'}
     with get_engine().connect() as conn:
         try:
@@ -335,7 +357,10 @@ def get_mapping_queue():
             WHERE e.kind = 'item' AND e.on_menu
               AND NOT EXISTS (SELECT 1 FROM toast_map_rules ru WHERE ru.toast_guid = e.guid)
         """)).scalar()
-    return jsonify({'period': {'first_day': first, 'last_day': last, 'stores': len(stores)},
-                    'coverage': res['coverage'], 'queue': queue,
-                    'items_on_menu_without_rule': never,
-                    'timing': timing_summary(stats, tr_s, time.perf_counter() - t0)})
+    answer = {'period': {'first_day': first, 'last_day': last, 'stores': len(stores)},
+              'coverage': res['coverage'], 'queue': queue,
+              'items_on_menu_without_rule': never,
+              'timing': timing_summary(stats, tr_s, time.perf_counter() - t0)}
+    with _queue_lock:
+        _queue_cache[key] = (time.time(), answer)
+    return jsonify({**answer, 'cached': False, 'saved_seconds_ago': 0})

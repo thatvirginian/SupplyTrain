@@ -5,10 +5,11 @@
 # Calculated LIVE every time (nothing is stored). Input is either Toast sales
 # (stores + business dates) or a hand-built order ("what would I need").
 #
-#   iter_sales(conn, stores, first_day, last_day, dining_options=None, stats=None)
-#                                        -> batches of [selection]; stats gets the seconds spent
-#                                           reading orders / checks / sale lines and building rows
-#                                        (whole orders per batch, so memory stays small)
+#   iter_sales(conn, stores, first_day, last_day, dining_options=None, stats=None, workers=4)
+#                                        -> one batch of [selection] per store, read on the
+#                                           sales server through dblink (4 stores at a time);
+#                                           stats gets the seconds spent. SalesReadError if
+#                                           the sales cannot be read
 #   load_sales(...)                      -> [selection] (all batches; small periods)
 #   menu_names(conn)                     -> {guid: name} for labels
 #   build_order_selections(items, day)                                -> [selection]
@@ -56,7 +57,9 @@
 # choice that was not picked). Each clamp is counted in the result.
 # =============================================================================
 
+import re
 import time
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from collections import defaultdict
 from datetime import date
 
@@ -65,7 +68,9 @@ from sqlalchemy import text
 PRECEDENCE = ('parent', 'item', 'option_group', 'menu_group', 'default')
 SKIP_TYPES = {'SPECIAL_REQUEST', 'TOAST_CARD_SELL', 'TOAST_CARD_RELOAD'}
 MAX_DEPTH = 12
-ORDER_CHUNK = 2000
+SALES_SERVER = 'toast_order_data'   # the foreign server; dblink uses its login
+SALES_WORKERS = 4                   # stores read at the same time
+GUID_RE = re.compile(r'^[0-9A-Za-z-]{1,64}$')
 
 
 def int_day(d):
@@ -79,65 +84,137 @@ def day_from_int(n):
 
 # ── Input: Toast sales ─────────────────────────────────────────────────────────
 
-def iter_sales(conn, stores, first_day, last_day, dining_options=None, stats=None):
-    """The selections of the good orders / checks of these stores and business days, in
-    batches of whole orders (a sold item never spans two batches), so a long period never
-    sits in memory at once. Voided lines are included: their whole subtree is skipped later.
-    Three simple reads instead of one join: the sales tables are foreign tables, and a
-    filter on one table is sent to the sales server while a join across them is not
-    (tested: 11 s as a join, 0.07 s like this)."""
-    params = {'stores': [str(s) for s in stores], 'd1': int_day(first_day), 'd2': int_day(last_day)}
-    sql = """
-        SELECT order_guid, business_date, location_id
-        FROM toast_orders_head
-        WHERE location_id = ANY(:stores) AND business_date BETWEEN :d1 AND :d2
-          AND voided IS NOT TRUE AND deleted IS NOT TRUE AND created_in_test_mode IS NOT TRUE
-    """
+class SalesReadError(Exception):
+    """The sales database could not be read (dblink missing, sales server down ...)."""
+
+
+# One store's sales for a period, run ON the sales server (through dblink, using the
+# toast_order_data server's existing login). Orders first, then their lines, then each
+# DISTINCT check looked up once by its key (LATERAL ... LIMIT 1 keeps the planner from
+# reading the whole checks table). Tested 2026-12-09: one store, 7 days, cold: 2.2 s.
+# Values are put in as text, so they are checked first (GUID_RE, integers).
+_REMOTE_SQL = """
+WITH o AS MATERIALIZED (
+    SELECT order_guid, business_date
+    FROM orders_head
+    WHERE location_id = '{store}' AND business_date BETWEEN {d1} AND {d2}
+      AND voided IS NOT TRUE AND deleted IS NOT TRUE AND created_in_test_mode IS NOT TRUE{dos}
+), l AS MATERIALIZED (
+    SELECT s.selection_guid, s.parent_guid, s.check_guid, s.depth, s.item_guid, s.item_group_guid,
+           s.option_group_guid, s.pre_modifier_guid, s.display_name, s.selection_type, s.quantity,
+           s.voided, o.business_date
+    FROM o JOIN order_selections s ON s.order_guid = o.order_guid
+), bad AS MATERIALIZED (
+    SELECT d.check_guid
+    FROM (SELECT DISTINCT check_guid FROM l) d
+    CROSS JOIN LATERAL (
+        SELECT 1 FROM order_checks c
+        WHERE c.check_guid = d.check_guid AND (c.voided IS TRUE OR c.deleted IS TRUE)
+        LIMIT 1
+    ) x
+)
+SELECT * FROM l WHERE NOT EXISTS (SELECT 1 FROM bad WHERE bad.check_guid = l.check_guid)
+"""
+
+_LOCAL_SQL = """
+SELECT * FROM dblink(:srv, :sql) AS t(
+    selection_guid text, parent_guid text, check_guid text, depth smallint, item_guid text,
+    item_group_guid text, option_group_guid text, pre_modifier_guid text, display_name text,
+    selection_type text, quantity numeric, voided boolean, business_date integer)
+"""
+
+
+def _remote_sql(store, d1, d2, dining_options):
+    for g in [store, *(dining_options or [])]:
+        if not GUID_RE.match(g):
+            raise SalesReadError(f'Not a Toast GUID: {g!r}')
+    dos = ''
     if dining_options:
-        sql += " AND dining_option_guid = ANY(:dos)"
-        params['dos'] = [str(d) for d in dining_options]
-    st = stats if stats is not None else {}
-    for k in ('orders_s', 'checks_s', 'lines_s', 'build_s', 'orders', 'lines', 'batches'):
-        st.setdefault(k, 0)
+        dos = '\n      AND dining_option_guid IN (' + ', '.join(f"'{g}'" for g in dining_options) + ')'
+    return _REMOTE_SQL.format(store=store, d1=int(d1), d2=int(d2), dos=dos)
+
+
+def _read_store(conn, store, d1, d2, dining_options):
+    """(store, [selection], seconds) for one store's period: one query on the sales server."""
     t = time.perf_counter()
-    orders = {r.order_guid: (int(r.business_date), r.location_id) for r in conn.execute(text(sql), params).fetchall()}
-    st['orders_s'] += time.perf_counter() - t
-    st['orders'] += len(orders)
-    ids = sorted(orders)
-    for i in range(0, len(ids), ORDER_CHUNK):
-        part = ids[i:i + ORDER_CHUNK]
-        t = time.perf_counter()
-        bad_checks = {r.check_guid for r in conn.execute(text("""
-            SELECT check_guid FROM toast_order_checks
-            WHERE order_guid = ANY(:ids) AND (voided IS TRUE OR deleted IS TRUE)
-        """), {'ids': part}).fetchall()}
-        st['checks_s'] += time.perf_counter() - t
-        t = time.perf_counter()
-        rows = conn.execute(text("""
-                SELECT selection_guid, parent_guid, check_guid, order_guid, depth, item_guid, item_group_guid,
-                       option_group_guid, pre_modifier_guid, display_name, selection_type, quantity, voided
-                FROM toast_order_selections
-                WHERE order_guid = ANY(:ids)
-            """), {'ids': part}).fetchall()
-        st['lines_s'] += time.perf_counter() - t
-        st['lines'] += len(rows)
-        st['batches'] += 1
-        t = time.perf_counter()
-        batch = []
-        for r in rows:
-            if r.check_guid in bad_checks:
-                continue
-            bd, loc = orders[r.order_guid]
-            batch.append({
-                'selection_guid': r.selection_guid, 'parent_guid': r.parent_guid, 'check_guid': r.check_guid,
-                'depth': r.depth or 0, 'item_guid': r.item_guid, 'item_group_guid': r.item_group_guid,
-                'option_group_guid': r.option_group_guid, 'pre_modifier_guid': r.pre_modifier_guid,
-                'display_name': r.display_name, 'selection_type': r.selection_type,
-                'quantity': float(r.quantity or 0), 'voided': bool(r.voided),
-                'business_date': bd, 'location_id': loc,
-            })
-        st['build_s'] += time.perf_counter() - t
-        yield batch
+    try:
+        rows = conn.execute(text(_LOCAL_SQL), {'srv': SALES_SERVER,
+                                               'sql': _remote_sql(store, d1, d2, dining_options)}).fetchall()
+    except SalesReadError:
+        raise
+    except Exception as e:
+        msg = str(getattr(e, 'orig', e)).strip().splitlines()[0] if str(e) else type(e).__name__
+        if 'dblink' in msg and ('does not exist' in msg or 'not exist' in msg):
+            msg = 'the dblink extension is not installed on the SupplyTrain database (CREATE EXTENSION dblink)'
+        raise SalesReadError(f'Could not read sales for store {store}: {msg}') from None
+    batch = [{
+        'selection_guid': r.selection_guid, 'parent_guid': r.parent_guid, 'check_guid': r.check_guid,
+        'depth': r.depth or 0, 'item_guid': r.item_guid, 'item_group_guid': r.item_group_guid,
+        'option_group_guid': r.option_group_guid, 'pre_modifier_guid': r.pre_modifier_guid,
+        'display_name': r.display_name, 'selection_type': r.selection_type,
+        'quantity': float(r.quantity or 0), 'voided': bool(r.voided),
+        'business_date': int(r.business_date), 'location_id': store,
+    } for r in rows]
+    return store, batch, time.perf_counter() - t
+
+
+def _read_store_own_conn(engine, store, d1, d2, dining_options):
+    with engine.connect() as c:
+        return _read_store(c, store, d1, d2, dining_options)
+
+
+def iter_sales(conn, stores, first_day, last_day, dining_options=None, stats=None, workers=SALES_WORKERS):
+    """The selections of the good orders / checks of these stores and business days, one
+    batch per store (whole orders, so a sold item never spans two batches; only `workers`
+    stores are held in memory at a time). Voided lines are included: their whole subtree
+    is skipped later. Each store is ONE query run on the sales server (see _REMOTE_SQL);
+    with more than one store, `workers` stores are read at the same time, each on its own
+    connection. Raises SalesReadError when the sales cannot be read."""
+    stores = [str(s) for s in stores]
+    dos = [str(d) for d in dining_options] if dining_options else None
+    d1, d2 = int_day(first_day), int_day(last_day)
+    st = stats if stats is not None else {}
+    for k in ('read_s', 'slowest_store_s', 'lines', 'stores'):
+        st.setdefault(k, 0)
+    st['workers'] = 1 if len(stores) < 2 else max(1, min(workers, len(stores)))
+
+    def record(store_s, batch):
+        st['lines'] += len(batch)
+        st['stores'] += 1
+        st['slowest_store_s'] = max(st['slowest_store_s'], store_s)
+
+    if st['workers'] == 1:
+        for s in stores:
+            t = time.perf_counter()
+            _, batch, store_s = _read_store(conn, s, d1, d2, dos)
+            st['read_s'] += time.perf_counter() - t
+            record(store_s, batch)
+            yield batch
+        return
+
+    engine = conn.engine
+    todo = iter(stores)
+    with ThreadPoolExecutor(max_workers=st['workers']) as ex:
+        pending = set()
+
+        def submit_next():
+            s = next(todo, None)
+            if s is not None:
+                pending.add(ex.submit(_read_store_own_conn, engine, s, d1, d2, dos))
+
+        for _ in range(st['workers']):
+            submit_next()
+        while pending:
+            t = time.perf_counter()
+            done, rest = wait(pending, return_when=FIRST_COMPLETED)
+            st['read_s'] += time.perf_counter() - t
+            pending.clear()
+            pending.update(rest)
+            for f in done:
+                _, batch, store_s = f.result()      # raises SalesReadError for that store
+                submit_next()
+                record(store_s, batch)
+                yield batch
 
 
 def load_sales(conn, stores, first_day, last_day, dining_options=None):

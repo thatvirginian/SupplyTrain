@@ -23,7 +23,8 @@
 # (sold with no rule, most sold first), problems (lines that could not be used:
 # no conversion, product missing ...), coverage (% of items / options sold that
 # have a rule), the safety-floor count, and timing (seconds per step: reading
-# orders / checks / sale lines, building rows, translating, other).
+# the sales (one query per store on the sales server, 4 stores at a time),
+# translating, other).
 #
 # Count windows: counts happen at night after close, so a count-to-count window
 # covers business days (start count day + 1) .. end count day. The caller picks
@@ -47,7 +48,7 @@ from sqlalchemy import text
 from core.auth import admin_required
 from core.database import get_engine
 from features.toast_mapping.theoretical_service import (
-    Catalog, Translation, iter_sales, build_order_selections, menu_names)
+    Catalog, Translation, SalesReadError, iter_sales, build_order_selections, menu_names)
 
 logger = logging.getLogger(__name__)
 
@@ -72,12 +73,19 @@ class InputError(Exception):
     pass
 
 
+@bp.app_errorhandler(SalesReadError)
+def _sales_read_error(e):
+    """Any page that reads sales (theoretical runs, the To map queue, change previews)."""
+    logger.warning('sales read failed: %s', e)
+    return jsonify({'error': str(e)}), 502
+
+
 def timing_summary(stats, translate_s, total_s):
     """Seconds per step, shown on the page and logged, to see where a slow run spends its time."""
     out = {k: (round(v, 2) if k.endswith('_s') else v) for k, v in stats.items()}
     out['translate_s'] = round(translate_s, 2)
     out['total_s'] = round(total_s, 2)
-    known = sum(stats.get(k, 0) for k in ('orders_s', 'checks_s', 'lines_s', 'build_s')) + translate_s
+    known = stats.get('read_s', 0) + translate_s
     out['other_s'] = round(max(total_s - known, 0), 2)
     logger.info('theoretical timing: %s', out)
     return out
