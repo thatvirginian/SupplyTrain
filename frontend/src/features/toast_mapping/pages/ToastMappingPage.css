@@ -7,6 +7,10 @@
 }
 .tm-tab.is-active { color: var(--text-primary); border-bottom-color: var(--accent); font-weight: 600; }
 
+.tm-notice {
+  margin: 0 0 12px; padding: 8px 12px; border-radius: 8px;
+  background: var(--accent-soft); color: var(--text-primary); font-size: 0.9rem;
+}
 .tm-date { width: 150px; }
 .tm-to { color: var(--text-muted); }
 .tm-hint { color: var(--text-muted); font-size: 0.85rem; margin: 4px 0 12px; }

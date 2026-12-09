@@ -14,10 +14,15 @@
 //                and option with what it uses. Tick options and "Build one"
 //                to see the total for one plate.
 //
+// "Refresh menu from Toast" (header) reads every store's menu (~15 s) and
+// updates SupplyTrain's copy of it: names, groups, options. Never recipes or
+// mappings. Same as tools/sync_toast_menu.py.
+//
 // Days are BUSINESS days. Counts are at night after close, so to match a
 // count window use (start count day + 1) .. end count day.
 // Data: POST /api/theoretical/run, GET /api/toast-map/queue,
-//       GET /api/toast-menu/search, GET /api/toast-menu/items/<guid>/build
+//       GET /api/toast-menu/search, GET /api/toast-menu/items/<guid>/build,
+//       POST /api/toast-menu/refresh
 // =============================================================================
 import { useState, useEffect, Fragment } from 'react'
 import axios from 'axios'
@@ -43,7 +48,27 @@ const TABS = [
 export default function ToastMappingPage() {
   const [tab, setTab] = useState('run')
   const [buildGuid, setBuildGuid] = useState(null)
+  const [refresh, setRefresh] = useState({ busy: false, msg: null, error: null })
+  const [menuKey, setMenuKey] = useState(0)          // re-mounts the tabs after a refresh
   const openItem = (guid) => { setBuildGuid(guid); setTab('build') }
+
+  // Read every store's menu from Toast (about 15 s) and update SupplyTrain's copy.
+  const refreshMenu = async () => {
+    setRefresh({ busy: true, msg: null, error: null })
+    try {
+      const { data } = await axios.post('/api/toast-menu/refresh')
+      const failed = Object.keys(data.errors || {}).length
+      let msg = `Menu refreshed from ${data.stores_read} store${data.stores_read === 1 ? '' : 's'}: ` +
+                `${num(data.entities, 0)} menu entries, ${num(data.new_total, 0)} new` +
+                (data.new_items?.length && data.new_items.length <= 15 ? ` (new items: ${data.new_items.join(', ')})` : '') +
+                `, ${num(data.off_menu_now, 0)} now off the menu.`
+      if (failed) msg += ` ${failed} store${failed === 1 ? '' : 's'} could not be read, so nothing was marked off the menu.`
+      setRefresh({ busy: false, msg, error: null })
+      setMenuKey(k => k + 1)
+    } catch (e) {
+      setRefresh({ busy: false, msg: null, error: errText(e) })
+    }
+  }
 
   return (
     <div className="page">
@@ -52,7 +77,13 @@ export default function ToastMappingPage() {
           <h1 className="page-title">Toast Mapping</h1>
           <p className="page-subtitle">Toast sales → mapping rules → recipes → products, calculated live</p>
         </div>
+        <button className="btn btn-secondary" onClick={refreshMenu} disabled={refresh.busy}
+          title="Read every store's menu from Toast and update SupplyTrain's copy">
+          {refresh.busy ? 'Refreshing menu…' : 'Refresh menu from Toast'}
+        </button>
       </div>
+      {refresh.msg && <div className="tm-notice">{refresh.msg}</div>}
+      {refresh.error && <div className="alert alert-error">{refresh.error}</div>}
       <div className="tm-tabs">
         {TABS.map(t => (
           <button key={t.key} className={`tm-tab ${tab === t.key ? 'is-active' : ''}`} onClick={() => setTab(t.key)}>
@@ -60,9 +91,11 @@ export default function ToastMappingPage() {
           </button>
         ))}
       </div>
-      {tab === 'run'   && <TheoreticalTab />}
-      {tab === 'queue' && <QueueTab onOpenItem={openItem} />}
-      {tab === 'build' && <BuildTab guid={buildGuid} setGuid={setBuildGuid} />}
+      <div key={menuKey}>
+        {tab === 'run'   && <TheoreticalTab />}
+        {tab === 'queue' && <QueueTab onOpenItem={openItem} />}
+        {tab === 'build' && <BuildTab guid={buildGuid} setGuid={setBuildGuid} />}
+      </div>
     </div>
   )
 }
