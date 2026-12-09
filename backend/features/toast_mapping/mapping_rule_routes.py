@@ -141,15 +141,20 @@ def _check_rule_lines(conn, lines, errors):
         except (TypeError, ValueError):
             errors.append(f'Line {n + 1}: quantity is missing'); continue
         uid = l.get('unit_id')
+        if l.get('unresolved') and (l.get('note') or '').strip():
+            # an imported line nobody has fixed yet: kept exactly as it was, with its note
+            out.append({'p': n, 'pid': int(pid) if pid else None, 'rid': int(rid) if rid else None, 'q': q,
+                        'u': uid, 'bq': None, 'bu': None, 'note': l['note'].strip()})
+            continue
         try:
             if pid and rid:
                 raise LineError(f'Line {n + 1}: a product or a recipe, not both')
             if pid:
                 bq, bu = check_product_line(conn, int(pid), q, uid)
-                out.append({'p': n, 'pid': int(pid), 'rid': None, 'q': q, 'u': uid, 'bq': bq, 'bu': bu})
+                out.append({'p': n, 'pid': int(pid), 'rid': None, 'q': q, 'u': uid, 'bq': bq, 'bu': bu, 'note': None})
             elif rid:
                 check_recipe_line(conn, int(rid), uid)
-                out.append({'p': n, 'pid': None, 'rid': int(rid), 'q': q, 'u': uid, 'bq': None, 'bu': None})
+                out.append({'p': n, 'pid': None, 'rid': int(rid), 'q': q, 'u': uid, 'bq': None, 'bu': None, 'note': None})
             else:
                 raise LineError(f'Line {n + 1}: pick a product or a recipe')
         except LineError as e:
@@ -206,8 +211,8 @@ def save_rule():
             for l in ([] if no_usage else lines):
                 c.execute(text("""
                     INSERT INTO toast_map_rule_lines (rule_id, position, product_id, recipe_id, entered_quantity,
-                                                      entered_unit_id, base_quantity, base_unit_id)
-                    VALUES (:r, :p, :pid, :rid, :q, :u, :bq, :bu)
+                                                      entered_unit_id, base_quantity, base_unit_id, note)
+                    VALUES (:r, :p, :pid, :rid, :q, :u, :bq, :bu, :note)
                 """), {**l, 'r': new_id})
             result.update({'id': new_id, 'effective_from': start, 'effective_to': end,
                            'ended': {k: str(v) for k, v in updates.items()}})

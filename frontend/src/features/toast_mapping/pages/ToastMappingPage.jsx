@@ -15,6 +15,9 @@
 //                store's sales (~2 s a week) to sort by what sold, and lists
 //                what sold without a rule but is not on the menu copy.
 //                (runs on Load only; the result stays while switching tabs)
+//   Mapping      "Map" / "Edit" on Item build (the item and each option) and a
+//                click on an option in To map open MappingEditor: what it uses
+//                each time it is sold, everywhere (components/MappingEditor.jsx)
 //   Item build   search a Toast item: its own lines, then every modifier group
 //                and option with what it uses. Tick options at any depth (an
 //                option's own choices open once it is ticked; pick-one groups
@@ -40,6 +43,7 @@ import axios from 'axios'
 import { useDebounce } from '../../../core/hooks/useDebounce.js'
 import '../../../core/styles/shared-ui.css'
 import './ToastMappingPage.css'
+import MappingEditor from '../components/MappingEditor.jsx'
 
 const localDay = (offset = 0) => {
   const d = new Date()
@@ -277,6 +281,7 @@ function QueueTab({ onOpenItem, state, setState }) {
   const set = (patch) => setState(st => ({ ...st, ...patch }))
   const [locations, setLocations] = useState([])
   const [showAll, setShowAll] = useState(false)
+  const [mapping, setMapping] = useState(null)    // {guid, role, name}: the mapping editor is open
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState(null)
 
@@ -361,7 +366,7 @@ function QueueTab({ onOpenItem, state, setState }) {
           From the menu copy, as of today: {num(c.items_unmapped, 0)} of {num(c.items_on_menu, 0)} items have no rule
           {c.items_partly ? ` (${num(c.items_partly, 0)} more are mapped in some places only)` : ''};
           {' '}{num(c.options_unmapped, 0)} of {num(c.options_on_menu, 0)} options
-          {c.options_partly ? ` (${num(c.options_partly, 0)} more partly)` : ''}. Click an item to open its build.
+          {c.options_partly ? ` (${num(c.options_partly, 0)} more partly)` : ''}. Click an item to open its build and map it there; click an option to map it.
         </p>
       )}
 
@@ -400,7 +405,7 @@ function QueueTab({ onOpenItem, state, setState }) {
             </thead>
             <tbody>
               {view === 'items' ? itemRows() : shown.map(x => (
-                <tr key={x.toast_guid}>
+                <tr key={x.toast_guid} className="row-link" onClick={() => setMapping({ guid: x.toast_guid, role: 'option', name: x.name })}>
                   <td>{x.name}</td>
                   <td className="tm-muted">
                     {x.places_missing === x.places_total ? 'everywhere' : `${num(x.places_missing, 0)} of ${num(x.places_total, 0)} places`}
@@ -439,6 +444,8 @@ function QueueTab({ onOpenItem, state, setState }) {
           </div>
         </>
       )}
+      {mapping && <MappingEditor {...mapping} onClose={() => setMapping(null)}
+        onSaved={() => axios.get('/api/toast-menu/unmapped').then(r => set({ menu: r.data })).catch(() => {})} />}
     </>
   )
 }
@@ -484,7 +491,10 @@ function placesOf(build) {
     if (!menus.length) out.push({ key: g.guid, group_guid: g.guid, menu: '', group: g.name })
     for (const m of menus) out.push({ key: `${g.guid}|${m}`, group_guid: g.guid, menu: m, group: g.name })
   }
-  return out.sort((a, b) => (a.menu + a.group).localeCompare(b.menu + b.group))
+  // the same menu › group names can come from more than one store's menu: show each once
+  const seen = new Set()
+  return out.filter(p => { const k = `${p.menu}|${p.group}`; if (seen.has(k)) return false; seen.add(k); return true })
+    .sort((a, b) => (a.menu + a.group).localeCompare(b.menu + b.group))
 }
 
 function BuildTab({ guid, setGuid }) {
@@ -495,6 +505,7 @@ function BuildTab({ guid, setGuid }) {
   const [picked, setPicked] = useState({})        // pick key -> true
   const [placeKey, setPlaceKey] = useState(null)
   const [plate, setPlate] = useState(null)
+  const [mapping, setMapping] = useState(null)    // {guid, role, name}: the mapping editor is open
   const [error, setError] = useState(null)
 
   useEffect(() => {
@@ -510,6 +521,17 @@ function BuildTab({ guid, setGuid }) {
   }, [guid])
 
   useEffect(() => { setPlate(null) }, [picked, placeKey])
+
+  // After a mapping is saved: reload the build, keeping the ticked options.
+  const refreshBuild = () => {
+    if (guid) axios.get(`/api/toast-menu/items/${guid}/build`).then(r => { setBuild(r.data); setPlate(null) }).catch(() => {})
+  }
+  const mapBtn = (g, role, name, rule) => (
+    <button type="button" className="btn btn-ghost btn-sm tm-map-btn"
+      onClick={e => { e.preventDefault(); e.stopPropagation(); setMapping({ guid: g, role, name }) }}>
+      {rule ? 'Edit' : 'Map'}
+    </button>
+  )
 
   const places = build ? placesOf(build) : []
   const place = places.find(p => p.key === placeKey) || places[0]
@@ -579,6 +601,7 @@ function BuildTab({ guid, setGuid }) {
                 <input type="checkbox" checked={on} disabled={full} onChange={() => toggle(parentKey, g, o)} />
                 <span className="tm-option-name">{o.name}</span>
                 <RuleLines rule={o.rule} />
+                {mapBtn(o.guid, 'option', o.name, o.rule)}
                 {o.other_places?.length > 0 && <span className="tm-muted"> · {o.other_places.length} other place{o.other_places.length === 1 ? '' : 's'}</span>}
                 {!on && o.groups?.length > 0 && <span className="tm-muted"> · {o.groups.length} more choice{o.groups.length === 1 ? '' : 's'} when picked</span>}
               </label>
@@ -614,7 +637,7 @@ function BuildTab({ guid, setGuid }) {
           </div>
           <div className="tm-build-grid">
             <div className="tm-build-main">
-              <div className="tm-item-rule"><b>Always:</b> <RuleLines rule={build.rule} /></div>
+              <div className="tm-item-rule"><b>Always:</b> <RuleLines rule={build.rule} /> {mapBtn(build.guid, 'item', build.name, build.rule)}</div>
               {renderGroups(build.modifier_groups, ROOT, 0)}
               <div className="tm-build-actions">
                 <button className="btn btn-primary" onClick={buildOne}>Build one ({pickCount} option{pickCount === 1 ? '' : 's'})</button>
@@ -651,6 +674,7 @@ function BuildTab({ guid, setGuid }) {
           </div>
         </div>
       )}
+      {mapping && <MappingEditor {...mapping} onClose={() => setMapping(null)} onSaved={refreshBuild} />}
     </>
   )
 }
