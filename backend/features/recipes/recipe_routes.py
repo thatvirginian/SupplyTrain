@@ -16,10 +16,18 @@
 # Lines: a product (stored as base quantity + the unit it was entered in; the
 # unit must convert to the product's base unit by one direct conversion) or a
 # sub-recipe (quantity + a unit that is one of its yields, or converts to one).
+# A line brought in by the import that could not be used (product not in
+# SupplyTrain, unknown unit, no conversion) keeps its note; the editor sends it
+# back with "unresolved": true until someone fixes it, and it is stored as it was.
+# The page has no usage preview (user, 2026-12-09); the preview endpoints stay
+# for later use.
 #
 # Endpoints in this file:
 #   GET    /api/recipes                          list_recipes       ?q= &tag= &makes=1
 #   GET    /api/recipes/tags                     list_recipe_tags
+#   GET    /api/recipes/line-options             line_options       ?q= (products + recipes to add as a line)
+#                                                                   &product_ids= &recipe_ids= (unit choices of
+#                                                                   lines already on a recipe)
 #   GET    /api/recipes/<id>                     get_recipe         versions, lines, used in
 #   POST   /api/recipes                          create_recipe      (+ its first draft)
 #   PUT    /api/recipes/<id>                     update_recipe      name, tags, notes, makes, active
@@ -41,6 +49,7 @@ from sqlalchemy import text
 
 from core.auth import admin_required
 from core.database import get_engine
+from core.units import load_unit_choices
 from features.recipes.recipe_service import (
     LineError, DateError, check_product_line, check_recipe_line, uses_recipe, place_new, move_start, log, ONE_DAY)
 
@@ -117,6 +126,79 @@ def list_recipe_tags():
             SELECT t AS tag, count(*) AS recipes FROM recipes, unnest(tags) t GROUP BY t ORDER BY lower(t)
         """)).mappings().all()
     return jsonify({'tags': [dict(r) for r in rows]})
+
+
+def _recipe_unit_choices(conn, recipe_ids):
+    """{recipe_id: [{id, name, is_yield}]}: the yield units of the recipe's current version (or
+    its draft when it has none), plus every unit with a global conversion to one of them."""
+    if not recipe_ids:
+        return {}
+    rows = conn.execute(text("""
+        WITH v AS (
+            SELECT DISTINCT ON (recipe_id) recipe_id, id, yield_unit_id FROM recipe_versions
+            WHERE recipe_id = ANY(:ids) AND (status = 'draft' OR (status = 'published'
+                  AND effective_from <= CURRENT_DATE AND (effective_to IS NULL OR effective_to >= CURRENT_DATE)))
+            ORDER BY recipe_id, (status = 'published') DESC
+        ), y AS (
+            SELECT recipe_id, yield_unit_id AS unit_id FROM v
+            UNION SELECT v.recipe_id, ry.unit_id FROM v JOIN recipe_yields ry ON ry.version_id = v.id
+        ), c AS (
+            SELECT recipe_id, unit_id, TRUE AS is_yield FROM y
+            UNION
+            SELECT y.recipe_id, CASE WHEN uc.from_unit_id = y.unit_id THEN uc.to_unit_id ELSE uc.from_unit_id END, FALSE
+            FROM y JOIN unit_conversions uc
+              ON (uc.from_unit_id = y.unit_id OR uc.to_unit_id = y.unit_id)
+             AND uc.product_id IS NULL AND uc.conversion > 0
+        )
+        SELECT c.recipe_id, u.id, u.name, bool_or(c.is_yield) AS is_yield
+        FROM c JOIN units u ON u.id = c.unit_id AND u.active
+        GROUP BY c.recipe_id, u.id, u.name
+        ORDER BY c.recipe_id, bool_or(c.is_yield) DESC, u.name
+    """), {'ids': list(recipe_ids)}).fetchall()
+    out = {}
+    for r in rows:
+        out.setdefault(r.recipe_id, []).append({'id': r.id, 'name': r.name, 'is_yield': bool(r.is_yield)})
+    return out
+
+
+def _ids(arg):
+    out = []
+    for x in (request.args.get(arg) or '').split(','):
+        x = x.strip()
+        if x.isdigit():
+            out.append(int(x))
+    return out
+
+
+@bp.route('/recipes/line-options', methods=['GET'])
+@admin_required
+def line_options():
+    """What can go on a recipe line: products (active) and recipes matching q, each with the
+    units it can be entered in. product_ids / recipe_ids: unit choices for lines already there."""
+    q = (request.args.get('q') or '').strip().lower()
+    pids, rids = _ids('product_ids'), _ids('recipe_ids')
+    with get_engine().connect() as conn:
+        products, recipes = [], []
+        if q:
+            products = [dict(r) for r in conn.execute(text("""
+                SELECT p.id, p.name, p.base_unit_id, u.name AS base_unit FROM products p
+                LEFT JOIN units u ON u.id = p.base_unit_id
+                WHERE p.active AND lower(p.name) LIKE :q ORDER BY (lower(p.name) LIKE :s) DESC, lower(p.name) LIMIT 15
+            """), {'q': f'%{q}%', 's': f'{q}%'}).mappings().all()]
+            recipes = [dict(r) for r in conn.execute(text("""
+                SELECT r.id, r.name FROM recipes r
+                WHERE r.active AND lower(r.name) LIKE :q
+                  AND EXISTS (SELECT 1 FROM recipe_versions v WHERE v.recipe_id = r.id)
+                ORDER BY (lower(r.name) LIKE :s) DESC, lower(r.name) LIMIT 10
+            """), {'q': f'%{q}%', 's': f'{q}%'}).mappings().all()]
+        pu = load_unit_choices(conn, [p['id'] for p in products] + pids)
+        ru = _recipe_unit_choices(conn, [r['id'] for r in recipes] + rids)
+    return jsonify({
+        'products': [{**p, 'kind': 'product', 'units': pu.get(p['id'], [])} for p in products],
+        'recipes': [{**r, 'kind': 'recipe', 'units': ru.get(r['id'], [])} for r in recipes],
+        'product_units': {str(k): v for k, v in pu.items() if k in pids},
+        'recipe_units': {str(k): v for k, v in ru.items() if k in rids},
+    })
 
 
 def _version_detail(conn, vid):
@@ -202,18 +284,23 @@ def _check_lines(conn, recipe_id, lines, errors):
         except (TypeError, ValueError):
             errors.append(f'Line {n + 1}: quantity is missing'); continue
         uid = l.get('unit_id')
+        if l.get('unresolved') and (l.get('note') or '').strip():
+            # an imported line nobody has fixed yet: kept exactly as it was, with its note
+            out.append({'p': n, 'pid': int(pid) if pid else None, 'sid': int(sid) if sid else None, 'q': qty,
+                        'u': uid, 'bq': None, 'bu': None, 'note': l['note'].strip()})
+            continue
         try:
             if pid and sid:
                 raise LineError(f'Line {n + 1}: a product or a recipe, not both')
             if pid:
                 bq, bu = check_product_line(conn, int(pid), qty, uid)
-                out.append({'p': n, 'pid': int(pid), 'sid': None, 'q': qty, 'u': uid, 'bq': bq, 'bu': bu})
+                out.append({'p': n, 'pid': int(pid), 'sid': None, 'q': qty, 'u': uid, 'bq': bq, 'bu': bu, 'note': None})
             elif sid:
                 sid = int(sid)
                 if recipe_id and (sid == recipe_id or uses_recipe(conn, sid, recipe_id)):
                     raise LineError(f'Line {n + 1}: that recipe uses this one, so it cannot be used here')
                 check_recipe_line(conn, sid, uid)
-                out.append({'p': n, 'pid': None, 'sid': sid, 'q': qty, 'u': uid, 'bq': None, 'bu': None})
+                out.append({'p': n, 'pid': None, 'sid': sid, 'q': qty, 'u': uid, 'bq': None, 'bu': None, 'note': None})
             else:
                 raise LineError(f'Line {n + 1}: pick a product or a recipe')
         except LineError as e:
@@ -296,8 +383,8 @@ def _insert_draft(conn, rid, version_no, y, lines, notes):
     for l in lines:
         conn.execute(text("""
             INSERT INTO recipe_lines (version_id, position, product_id, sub_recipe_id, entered_quantity,
-                                      entered_unit_id, base_quantity, base_unit_id)
-            VALUES (:v, :p, :pid, :sid, :q, :u, :bq, :bu)
+                                      entered_unit_id, base_quantity, base_unit_id, note)
+            VALUES (:v, :p, :pid, :sid, :q, :u, :bq, :bu, :note)
         """), {**l, 'v': vid})
     return vid
 

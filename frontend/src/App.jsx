@@ -6,6 +6,8 @@ import Layout from './core/layout/Layout.jsx'
 import ProductListPage from './features/catalog/pages/ProductListPage.jsx'
 import ProductDetailPage from './features/catalog/pages/ProductDetailPage.jsx'
 import ToastMappingPage from './features/toast_mapping/pages/ToastMappingPage.jsx'
+import RecipeListPage from './features/recipes/pages/RecipeListPage.jsx'
+import RecipeDetailPage from './features/recipes/pages/RecipeDetailPage.jsx'
 import PurchaseOrderHistoryPage from './features/purchase_orders/pages/PurchaseOrderHistoryPage.jsx'
 import PurchaseOrderDetailPage from './features/purchase_orders/pages/PurchaseOrderDetailPage.jsx'
 import DashboardPage from './features/dashboard/pages/DashboardPage.jsx'
@@ -128,6 +130,8 @@ function App() {
               <Route path="products"                         element={<ProductListPage />} />
               <Route path="products/:id"                     element={<ProductDetailPage />} />
               <Route path="mapping"                          element={<ToastMappingPage />} />
+              <Route path="recipes"                          element={<RecipeListPage />} />
+              <Route path="recipes/:id"                      element={<RecipeDetailPage />} />
               <Route path="operators"                        element={<OperatorsPage />} />
               <Route path="vendor-items"                     element={<VendorItemsPage />} />
               <Route path="vendors"                          element={<VendorsPage />} />

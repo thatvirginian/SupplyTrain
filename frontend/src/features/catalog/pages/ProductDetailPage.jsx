@@ -437,7 +437,9 @@ export default function ProductDetailPage() {
                 {product.used_in_recipes.map((r, i) => (
                   <div key={`${r.kind || 'recipe'}-${r.id}-${i}`} className="unit-item">
                     <span className="info-value">
-                      {r.recipe_name}
+                      {r.kind === 'mapping'
+                        ? r.recipe_name
+                        : <a href={`/recipes/${r.id}`} onClick={e => { e.preventDefault(); navigate(`/recipes/${r.id}`) }}>{r.recipe_name}</a>}
                       {r.kind === 'mapping' && <span className="badge badge-neutral" style={{ marginLeft: 6 }}>Toast mapping</span>}
                     </span>
                     <span className="vendor-meta">

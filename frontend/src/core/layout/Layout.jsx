@@ -183,10 +183,11 @@ export default function Layout() {
               <NavItem to="/units"               label="Units"           icon="⚖" collapsed={collapsed} />
             </NavGroup>
             <NavGroup id="setup" label="Setup" icon="⚙" collapsed={collapsed}
-              paths={['/par-levels', '/storage-areas', '/operators', '/mapping']}>
+              paths={['/par-levels', '/storage-areas', '/operators', '/recipes', '/mapping']}>
               <NavItem to="/par-levels"           label="Par Levels"        icon="⌆" collapsed={collapsed} />
               <NavItem to="/storage-areas"        label="Storage Areas"     icon="⌂" collapsed={collapsed} />
               <NavItem to="/operators"            label="Employee PINs"     icon="☺" collapsed={collapsed} />
+              <NavItem to="/recipes"              label="Recipes"           icon="☰" collapsed={collapsed} />
               <NavItem to="/mapping"              label="Toast Mapping"     icon="⇄" collapsed={collapsed} />
             </NavGroup>
           </>}
