@@ -10,10 +10,13 @@
 #   GET  /api/toast-menu/search                  search_menu        ?q= &kind=item|option &mapped=yes|no &all=1
 #   GET  /api/toast-menu/items/<guid>/build      get_item_build     ?day=YYYY-MM-DD (default today)
 #   GET  /api/toast-menu/entities/<guid>/where   get_entity_places  every place a GUID is on the menu
+#   GET  /api/toast-menu/unmapped                get_menu_unmapped  what on the menu has no rule (today),
+#                                                                   from the menu copy only (no sales read)
 #   POST /api/toast-menu/refresh                 refresh_menu       read every store's menu from Toast
 # =============================================================================
 
 import json
+from collections import Counter, defaultdict
 import logging
 import os
 from datetime import date, datetime
@@ -198,6 +201,109 @@ def get_entity_places(guid):
 
     up(guid, [guid])
     return jsonify({'guid': guid, 'name': names[guid][1], 'paths': paths, 'count': len(paths)})
+
+
+@bp.route('/toast-menu/unmapped', methods=['GET'])
+@admin_required
+def get_menu_unmapped():
+    """Every item and option on the menu with no rule that applies today, from SupplyTrain's
+    menu copy and the rules only (instant: no sales are read). Checked the way a sale would
+    be: an item in each menu group it sits in; an option under each item (and parent option)
+    it can be picked on, with that item's menu group. "Partly" = mapped in some places only."""
+    day = _today()
+    with get_engine().connect() as conn:
+        names = {(r.guid, r.kind): r.name for r in conn.execute(text("""
+            SELECT guid::text AS guid, kind, name FROM toast_menu_entities WHERE on_menu
+        """)).fetchall()}
+        kids, parents = defaultdict(list), defaultdict(list)
+        for r in conn.execute(text("""
+                SELECT parent_guid::text AS p, child_guid::text AS c FROM toast_menu_links
+                WHERE on_menu ORDER BY parent_guid, sort_order
+            """)).fetchall():
+            kids[r.p].append(r.c)
+            parents[r.c].append(r.p)
+        cat = Catalog(conn)
+
+    def menus_of(g, seen=()):
+        """Names of the menus a group sits in (through parent groups)."""
+        out = []
+        for p in parents.get(g, ()):
+            if (p, 'menu') in names:
+                out.append(names[(p, 'menu')])
+            elif (p, 'group') in names and p not in seen:
+                out.extend(menus_of(p, seen + (g,)))
+        return out
+
+    place_label = {}
+
+    def label(g):
+        if g not in place_label:
+            ms = sorted(set(menus_of(g)))
+            place_label[g] = f"{' | '.join(ms) or '(no menu)'} › {names.get((g, 'group'), '?')}"
+        return place_label[g]
+
+    items = []
+    opts = {}            # option guid -> stats
+
+    def walk(item, item_name, group, parent, depth, trail):
+        for mg in kids.get(parent, ()):
+            if (mg, 'modifier_group') not in names:
+                continue
+            for o in kids.get(mg, ()):
+                if (o, 'option') not in names:
+                    continue
+                ru = cat.rule_for(o, 'option', day, {'parent': parent, 'item': item,
+                                                      'option_group': mg, 'menu_group': group})
+                st = opts.setdefault(o, {'toast_guid': o, 'name': names[(o, 'option')], 'role': 'option',
+                                         'places_total': 0, 'places_missing': 0, 'under': Counter()})
+                st['places_total'] += 1
+                if ru is None:
+                    st['places_missing'] += 1
+                    st['under'][trail] += 1
+                if depth < MAX_NEST:
+                    walk(item, item_name, group, o, depth + 1, f'{trail} › {names[(o, "option")]}')
+
+    for (g, kind), nm in names.items():
+        if kind != 'item':
+            continue
+        groups = [p for p in parents.get(g, ()) if (p, 'group') in names]
+        if not groups:
+            continue
+        missing = [label(gr) for gr in groups
+                   if cat.rule_for(g, 'item', day, {'parent': None, 'item': None,
+                                                     'option_group': None, 'menu_group': gr}) is None]
+        if missing:
+            items.append({'toast_guid': g, 'name': nm, 'role': 'item', 'places_total': len(groups),
+                          'missing_places': sorted(set(missing))})
+        seen_groups = set()
+        for gr in groups:
+            if gr in seen_groups:
+                continue
+            seen_groups.add(gr)
+            walk(g, nm, gr, g, 1, nm)
+
+    options = []
+    for st in opts.values():
+        if st['places_missing']:
+            under = st.pop('under')
+            st['under'] = [k for k, _ in under.most_common(5)]
+            st['under_count'] = len(under)
+            options.append(st)
+        else:
+            st.pop('under')
+    items.sort(key=lambda x: (x['missing_places'][0].lower(), (x['name'] or '').lower()))
+    options.sort(key=lambda x: (-x['places_missing'], (x['name'] or '').lower()))
+    return jsonify({
+        'day': day, 'items': items, 'options': options,
+        'counts': {
+            'items_on_menu': sum(1 for (_, k) in names if k == 'item'),
+            'items_unmapped': sum(1 for x in items if len(x['missing_places']) == x['places_total']),
+            'items_partly': sum(1 for x in items if len(x['missing_places']) < x['places_total']),
+            'options_on_menu': len(opts),
+            'options_unmapped': sum(1 for x in options if x['places_missing'] == x['places_total']),
+            'options_partly': sum(1 for x in options if x['places_missing'] < x['places_total']),
+        },
+    })
 
 
 @bp.route('/toast-menu/refresh', methods=['POST'])

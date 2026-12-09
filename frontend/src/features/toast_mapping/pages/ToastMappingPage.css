@@ -46,6 +46,10 @@ th.tm-num { text-align: right; }
 .tm-chip.is-minus { background: var(--accent-soft); }
 .tm-build-actions { margin-top: 16px; }
 .tm-plate { margin-top: 12px; max-width: 520px; }
+.tm-seg { display: inline-flex; gap: 4px; }
+.tm-sales-bar { margin-top: 4px; }
+.tm-place-row td { background: var(--bg-hover); font-weight: 600; font-size: 0.85rem; }
+.tm-extra-title { margin-top: 20px; }
 .tm-build-grid { display: grid; grid-template-columns: minmax(0, 1fr) 260px; gap: 24px; }
 .tm-build-main { min-width: 0; }
 .tm-found { border-left: 1px solid var(--border); padding-left: 16px; align-self: start; display: flex; flex-direction: column; gap: 4px; }

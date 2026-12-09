@@ -9,7 +9,11 @@
 //                breaks them down). Click a product: which items used it.
 //                Also: what sold with no mapping, and lines that couldn't be
 //                used (no unit conversion, product missing ...).
-//   To map       what sold without a mapping rule lately, most sold first
+//   To map       what on the menu has no mapping rule (from the menu copy,
+//                instant): items grouped by menu › group, options with how
+//                many places they are missing. "Add sales counts" reads one
+//                store's sales (~2 s a week) to sort by what sold, and lists
+//                what sold without a rule but is not on the menu copy.
 //                (runs on Load only; the result stays while switching tabs)
 //   Item build   search a Toast item: its own lines, then every modifier group
 //                and option with what it uses. Tick options at any depth (an
@@ -27,7 +31,7 @@
 //
 // Days are BUSINESS days. Counts are at night after close, so to match a
 // count window use (start count day + 1) .. end count day.
-// Data: POST /api/theoretical/run, GET /api/toast-map/queue,
+// Data: POST /api/theoretical/run, GET /api/toast-menu/unmapped, GET /api/toast-map/queue,
 //       GET /api/toast-menu/search, GET /api/toast-menu/items/<guid>/build,
 //       POST /api/toast-menu/refresh
 // =============================================================================
@@ -71,7 +75,7 @@ export default function ToastMappingPage() {
   const [tab, setTab] = useState('run')
   const [buildGuid, setBuildGuid] = useState(null)
   const [refresh, setRefresh] = useState({ busy: false, msg: null, error: null })
-  const [queue, setQueue] = useState({ days: 7, data: null })   // kept while switching tabs
+  const [queue, setQueue] = useState({ view: 'items', search: '', store: null, days: 7, menu: null, sales: null })   // kept while switching tabs
   const [menuKey, setMenuKey] = useState(0)          // re-mounts the tabs after a refresh
   const openItem = (guid) => { setBuildGuid(guid); setTab('build') }
 
@@ -88,7 +92,7 @@ export default function ToastMappingPage() {
       if (failed) msg += ` ${failed} store${failed === 1 ? '' : 's'} could not be read, so nothing was marked off the menu.`
       setRefresh({ busy: false, msg, error: null })
       setMenuKey(k => k + 1)
-      setQueue(q => ({ ...q, data: null }))
+      setQueue(q => ({ ...q, menu: null, sales: null }))
     } catch (e) {
       setRefresh({ busy: false, msg: null, error: errText(e) })
     }
@@ -266,17 +270,39 @@ function TheoreticalTab() {
 
 // ── To map ───────────────────────────────────────────────────────────────────
 
+const LIST_LIMIT = 300
+
 function QueueTab({ onOpenItem, state, setState }) {
-  const { days, data } = state
+  const { view, search, store, days, menu, sales } = state
+  const set = (patch) => setState(st => ({ ...st, ...patch }))
+  const [locations, setLocations] = useState([])
+  const [showAll, setShowAll] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState(null)
 
-  // Runs only when asked: it reads every sale of every store for the period.
-  const load = async (fresh = false) => {
+  // The list comes from SupplyTrain's menu copy + the rules: instant, no sales read.
+  useEffect(() => {
+    if (menu) return
+    axios.get('/api/toast-menu/unmapped').then(r => set({ menu: r.data })).catch(e => setError(errText(e)))
+  }, [menu])   // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    axios.get('/api/locations').then(r => {
+      setLocations(r.data)
+      setState(st => st.store ? st : { ...st, store: r.data[0]?.store_guid || 'all' })
+    }).catch(() => {})
+  }, [setState])
+
+  useEffect(() => { setShowAll(false) }, [view, search])
+
+  // Optional: what sold without a rule at one store (~2 s a week), to sort by what matters.
+  const addSales = async (fresh = false) => {
     setBusy(true); setError(null)
     try {
-      const r = await axios.get('/api/toast-map/queue', { params: { days, ...(fresh ? { fresh: 1 } : {}) } })
-      setState(st => ({ ...st, data: r.data }))
+      const r = await axios.get('/api/toast-map/queue', {
+        params: { days, ...(store && store !== 'all' ? { stores: store } : {}), ...(fresh ? { fresh: 1 } : {}) },
+      })
+      set({ sales: r.data })
     } catch (e) {
       setError(errText(e))
     } finally {
@@ -284,38 +310,128 @@ function QueueTab({ onOpenItem, state, setState }) {
     }
   }
 
+  const sold = {}
+  for (const u of sales?.queue || []) sold[`${u.toast_guid}:${u.role}`] = u.qty_sold
+  const soldOf = (x) => sold[`${x.toast_guid}:${x.role}`]
+
+  const q = (search || '').trim().toLowerCase()
+  const rows = (menu ? (view === 'items' ? menu.items : menu.options) : [])
+    .filter(x => !q || (x.name || '').toLowerCase().includes(q))
+  if (sales) rows.sort((x, y) => (soldOf(y) || 0) - (soldOf(x) || 0))
+  const shown = showAll ? rows : rows.slice(0, LIST_LIMIT)
+
+  // Sold without a rule, but not in either list (off the menu copy, an old GUID ...).
+  const listed = new Set([...(menu?.items || []), ...(menu?.options || [])].map(x => `${x.toast_guid}:${x.role}`))
+  const extra = (sales?.queue || []).filter(u => !listed.has(`${u.toast_guid}:${u.role}`))
+
+  const c = menu?.counts
+  const storeName = store === 'all' ? 'all stores' : (locations.find(l => l.store_guid === store)?.location_name || 'this store')
+
+  // Items: grouped under the menu › group where they are missing (sales off) or one list (sales on).
+  const itemRows = () => {
+    if (sales) return shown.map(x => <ItemRow key={x.toast_guid} x={x} sold={soldOf(x)} onOpen={onOpenItem} withPlace />)
+    const out = []
+    let last = null
+    for (const x of shown) {
+      const place = x.missing_places[0]
+      if (place !== last) {
+        out.push(<tr key={`h:${place}:${x.toast_guid}`} className="tm-place-row"><td colSpan={3}>{place}</td></tr>)
+        last = place
+      }
+      out.push(<ItemRow key={x.toast_guid} x={x} onOpen={onOpenItem} />)
+    }
+    return out
+  }
+
   return (
     <>
       <div className="filter-bar">
-        <select className="input filter-select" value={days}
-          onChange={e => setState({ days: Number(e.target.value), data: null })}>
-          {[7, 14, 28].map(d => <option key={d} value={d}>Last {d} days, all stores</option>)}
-        </select>
-        <button className="btn btn-primary" onClick={() => load(false)} disabled={busy}>{busy ? 'Loading…' : 'Load'}</button>
-        {data && <span className="tm-muted">{num(data.coverage.items_pct, 1)}% of items · {num(data.coverage.options_pct, 1)}% of options mapped · {data.items_on_menu_without_rule} items on the menu have no rule</span>}
+        <div className="tm-seg">
+          <button className={`btn btn-sm ${view === 'items' ? 'btn-primary' : 'btn-ghost'}`} onClick={() => set({ view: 'items' })}>
+            Items{c ? ` (${num(c.items_unmapped + c.items_partly, 0)})` : ''}
+          </button>
+          <button className={`btn btn-sm ${view === 'options' ? 'btn-primary' : 'btn-ghost'}`} onClick={() => set({ view: 'options' })}>
+            Options{c ? ` (${num(c.options_unmapped + c.options_partly, 0)})` : ''}
+          </button>
+        </div>
+        <input className="input filter-search" placeholder="Filter by name…" value={search || ''} onChange={e => set({ search: e.target.value })} />
       </div>
-      <p className="tm-hint">What sold with no mapping rule, most sold first. Reads every sale in the period, so it runs only when you press Load; the answer is kept for 5 minutes.</p>
+      {c && (
+        <p className="tm-hint">
+          From the menu copy, as of today: {num(c.items_unmapped, 0)} of {num(c.items_on_menu, 0)} items have no rule
+          {c.items_partly ? ` (${num(c.items_partly, 0)} more are mapped in some places only)` : ''};
+          {' '}{num(c.options_unmapped, 0)} of {num(c.options_on_menu, 0)} options
+          {c.options_partly ? ` (${num(c.options_partly, 0)} more partly)` : ''}. Click an item to open its build.
+        </p>
+      )}
+
+      <div className="filter-bar tm-sales-bar">
+        <span className="tm-muted">Sort by what sold:</span>
+        <select className="input filter-select" value={store || ''} onChange={e => set({ store: e.target.value, sales: null })}>
+          {locations.map(l => <option key={l.store_guid} value={l.store_guid}>{l.location_name}</option>)}
+          <option value="all">All stores (slow, about 30 s a week)</option>
+        </select>
+        <select className="input filter-select" value={days} onChange={e => set({ days: Number(e.target.value), sales: null })}>
+          {[7, 14, 28].map(d => <option key={d} value={d}>Last {d} days</option>)}
+        </select>
+        <button className="btn btn-secondary" onClick={() => addSales(false)} disabled={busy || !store}>
+          {busy ? 'Reading sales…' : 'Add sales counts'}
+        </button>
+        {sales && <button className="btn btn-ghost btn-sm" onClick={() => set({ sales: null })}>Remove</button>}
+      </div>
+      {sales && (
+        sales.cached
+          ? <div className="tm-timing">
+              Sales counts for {storeName} from {Math.max(1, Math.round(sales.saved_seconds_ago / 60))} min ago (kept 5 minutes).{' '}
+              <button className="btn btn-ghost btn-sm" onClick={() => addSales(true)} disabled={busy}>Read sales again</button>
+            </div>
+          : <TimingLine t={sales.timing} />
+      )}
       {error && <div className="alert alert-error">{error}</div>}
-      {data && (
+      {!menu && !error && <p className="tm-muted">Loading the menu…</p>}
+
+      {menu && (
+        <div className="table-wrap">
+          <table>
+            <thead>
+              {view === 'items'
+                ? <tr><th>Item</th><th>Missing a rule in</th>{sales ? <th className="tm-num">Sold</th> : <th />}</tr>
+                : <tr><th>Option</th><th>Missing a rule</th><th>Under</th>{sales && <th className="tm-num">Sold</th>}</tr>}
+            </thead>
+            <tbody>
+              {view === 'items' ? itemRows() : shown.map(x => (
+                <tr key={x.toast_guid}>
+                  <td>{x.name}</td>
+                  <td className="tm-muted">
+                    {x.places_missing === x.places_total ? 'everywhere' : `${num(x.places_missing, 0)} of ${num(x.places_total, 0)} places`}
+                  </td>
+                  <td className="tm-muted">{x.under.join(', ')}{x.under_count > x.under.length ? ` + ${num(x.under_count - x.under.length, 0)} more` : ''}</td>
+                  {sales && <td className="tm-num">{soldOf(x) ? num(soldOf(x), 0) : ''}</td>}
+                </tr>
+              ))}
+              {rows.length === 0 && <tr><td colSpan={4} className="tm-muted">Nothing here.</td></tr>}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {rows.length > shown.length && (
+        <button className="btn btn-ghost btn-sm" onClick={() => setShowAll(true)}>Show all {num(rows.length, 0)}</button>
+      )}
+
+      {sales && extra.length > 0 && (
         <>
-          {data.cached
-            ? <div className="tm-timing">
-                Saved result from {Math.max(1, Math.round(data.saved_seconds_ago / 60))} min ago (kept 5 minutes).{' '}
-                <button className="btn btn-ghost btn-sm" onClick={() => load(true)} disabled={busy}>Read sales again</button>
-              </div>
-            : <TimingLine t={data.timing} />}
+          <h3 className="tm-h2 tm-extra-title">Sold without a rule, not on the menu copy</h3>
+          <p className="tm-hint">Removed from Toast since, or sold under an older GUID. They still count in usage once mapped.</p>
           <div className="table-wrap">
             <table>
-              <thead><tr><th>Sold as</th><th>Name</th><th className="tm-num">Sold</th><th>Under</th><th>Same name, mapped</th></tr></thead>
+              <thead><tr><th>Sold as</th><th>Name</th><th className="tm-num">Sold</th><th>Under</th></tr></thead>
               <tbody>
-                {data.queue.map(u => (
-                  <tr key={`${u.toast_guid}:${u.role}`} className={u.role === 'item' ? 'row-link' : ''}
-                    onClick={() => u.role === 'item' && onOpenItem(u.toast_guid)}>
+                {extra.map(u => (
+                  <tr key={`${u.toast_guid}:${u.role}`}>
                     <td><span className="badge badge-neutral">{u.role}</span></td>
                     <td>{u.name}</td>
                     <td className="tm-num">{num(u.qty_sold, 0)}</td>
                     <td className="tm-muted">{(u.under || []).map(x => x.item).join(', ')}</td>
-                    <td className="tm-muted">{u.suggestions?.length ? `${u.suggestions.length} rule${u.suggestions.length === 1 ? '' : 's'}` : ''}</td>
                   </tr>
                 ))}
               </tbody>
@@ -324,6 +440,17 @@ function QueueTab({ onOpenItem, state, setState }) {
         </>
       )}
     </>
+  )
+}
+
+function ItemRow({ x, sold, onOpen, withPlace }) {
+  const partly = x.missing_places.length < x.places_total
+  return (
+    <tr className="row-link" onClick={() => onOpen(x.toast_guid)}>
+      <td>{x.name}{partly && <span className="tm-muted"> · mapped in {x.places_total - x.missing_places.length} of {x.places_total} places</span>}</td>
+      <td className="tm-muted">{withPlace ? x.missing_places.join(' · ') : (x.missing_places.length > 1 ? `also ${x.missing_places.slice(1).join(' · ')}` : '')}</td>
+      <td className="tm-num">{sold ? num(sold, 0) : ''}</td>
+    </tr>
   )
 }
 
