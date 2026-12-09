@@ -3,6 +3,8 @@
 # =============================================================================
 # A small client for the Toast API (labor: employees and time entries).
 #
+# Also the menus (GET /menus/v2/menus) for the recipe mapping's menu refresh.
+#
 # Settings (environment variables, never in code):
 #   TOAST_CLIENT_ID       Toast API client identifier
 #   TOAST_CLIENT_SECRET   Toast API client secret
@@ -16,6 +18,7 @@
 #                                          -> [Employee dict]   (deleted ones included)
 #   get_clocked_in(restaurant_guid)        -> {employee guid}   open time entries now
 #   display_name(employee)                 -> "Gloria C." (chosen name first)
+#   get_menus(restaurant_guid)             -> the restaurant's published menus (big: ~4 MB)
 #
 # Nothing from Toast is written to the database here. Answers are kept in this
 # process's memory only, briefly: employee lists EMPLOYEE_CACHE_SECONDS,
@@ -36,6 +39,7 @@ import urllib.request
 from datetime import datetime, timedelta, timezone
 
 TIMEOUT_SECONDS     = 10
+MENU_TIMEOUT_SECONDS = 90
 CLOCK_CACHE_SECONDS    = 60
 EMPLOYEE_CACHE_SECONDS = 300
 
@@ -57,7 +61,7 @@ def is_configured():
     return bool(os.environ.get('TOAST_CLIENT_ID') and os.environ.get('TOAST_CLIENT_SECRET'))
 
 
-def _request(method, path, *, body=None, headers=None, params=None):
+def _request(method, path, *, body=None, headers=None, params=None, timeout=TIMEOUT_SECONDS):
     url = _host() + path
     if params:
         url += '?' + urllib.parse.urlencode(params)
@@ -69,7 +73,7 @@ def _request(method, path, *, body=None, headers=None, params=None):
     for k, v in (headers or {}).items():
         req.add_header(k, v)
     try:
-        with urllib.request.urlopen(req, timeout=TIMEOUT_SECONDS) as resp:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
             raw = resp.read()
     except urllib.error.HTTPError as e:
         detail = ''
@@ -105,11 +109,17 @@ def _bearer():
         return _token['value']
 
 
-def _get(path, restaurant_guid, params=None):
-    return _request('GET', path, params=params, headers={
+def _get(path, restaurant_guid, params=None, timeout=TIMEOUT_SECONDS):
+    return _request('GET', path, params=params, timeout=timeout, headers={
         'Authorization':                f'Bearer {_bearer()}',
         'Toast-Restaurant-External-ID': str(restaurant_guid),
     })
+
+
+def get_menus(restaurant_guid):
+    """The restaurant's published menus (menus v2): menus, groups, items and the modifier
+    group / option references. Not cached."""
+    return _get('/menus/v2/menus', restaurant_guid, timeout=MENU_TIMEOUT_SECONDS)
 
 
 def display_name(e):

@@ -137,9 +137,15 @@ def list_products():
                 (SELECT COUNT(*) FROM vendor_items vi
                  WHERE vi.product_id = p.id AND vi.vendor_code IS NOT NULL
                  AND vi.active = TRUE)                                     AS has_vendor_code,
-                EXISTS (
-                    SELECT 1 FROM recipe_ingredients ri WHERE ri.product_id = p.id
-                ) AS used_in_recipe
+                (EXISTS (
+                    SELECT 1 FROM recipe_lines rl JOIN recipe_versions rv ON rv.id = rl.version_id
+                    WHERE rl.product_id = p.id AND rv.status = 'published'
+                      AND (rv.effective_to IS NULL OR rv.effective_to >= CURRENT_DATE)
+                 ) OR EXISTS (
+                    SELECT 1 FROM toast_map_rule_lines ml JOIN toast_map_rules mr ON mr.id = ml.rule_id
+                    WHERE ml.product_id = p.id
+                      AND (mr.effective_to IS NULL OR mr.effective_to >= CURRENT_DATE)
+                 )) AS used_in_recipe
             FROM products p
             LEFT JOIN product_categories c ON p.category_id = c.id
             LEFT JOIN units u              ON p.base_unit_id = u.id
@@ -220,16 +226,30 @@ def get_product(product_id):
             ORDER BY scope DESC, f.name
         """), {'id': product_id}).mappings().all()
 
+        # Current recipe versions that use the product, then mapping rules that use it directly
+        # (a Toast item or option: "Oz-M-Chicken" became "1 oz M-CHICKEN" on the option).
         recipes = conn.execute(text("""
-            SELECT
-                r.id, r.name AS recipe_name,
-                ri.quantity,
-                u.name AS unit
-            FROM recipe_ingredients ri
-            JOIN recipes r ON ri.recipe_id = r.id
-            LEFT JOIN units u ON ri.unit_id = u.id
-            WHERE ri.product_id = :id AND r.active = TRUE
-            ORDER BY r.name
+            SELECT r.id, r.name AS recipe_name, rl.entered_quantity AS quantity, u.name AS unit,
+                   'recipe' AS kind
+            FROM recipe_lines rl
+            JOIN recipe_versions rv ON rv.id = rl.version_id AND rv.status = 'published'
+                 AND rv.effective_from <= CURRENT_DATE
+                 AND (rv.effective_to IS NULL OR rv.effective_to >= CURRENT_DATE)
+            JOIN recipes r ON r.id = rv.recipe_id
+            LEFT JOIN units u ON u.id = rl.entered_unit_id
+            WHERE rl.product_id = :id AND r.active = TRUE
+            UNION ALL
+            SELECT mr.id, COALESCE(e.name, mr.toast_guid::text) AS recipe_name, ml.entered_quantity, u.name,
+                   'mapping' AS kind
+            FROM toast_map_rule_lines ml
+            JOIN toast_map_rules mr ON mr.id = ml.rule_id
+                 AND mr.effective_from <= CURRENT_DATE
+                 AND (mr.effective_to IS NULL OR mr.effective_to >= CURRENT_DATE)
+            LEFT JOIN LATERAL (SELECT name FROM toast_menu_entities te WHERE te.guid = mr.toast_guid
+                               ORDER BY te.on_menu DESC LIMIT 1) e ON TRUE
+            LEFT JOIN units u ON u.id = ml.entered_unit_id
+            WHERE ml.product_id = :id
+            ORDER BY kind DESC, recipe_name
         """), {'id': product_id}).mappings().all()
 
         location_assignments = conn.execute(text("""

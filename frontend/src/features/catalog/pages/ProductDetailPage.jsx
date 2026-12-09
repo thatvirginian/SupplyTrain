@@ -431,12 +431,15 @@ export default function ProductDetailPage() {
           {product.used_in_recipes?.length > 0 && (
             <div className="card">
               <div className="card-header">
-                <h2 className="card-title">Used In Recipes</h2>
+                <h2 className="card-title">Used In Recipes &amp; Mappings</h2>
               </div>
               <div className="unit-list">
-                {product.used_in_recipes.map(r => (
-                  <div key={r.id} className="unit-item">
-                    <span className="info-value">{r.recipe_name}</span>
+                {product.used_in_recipes.map((r, i) => (
+                  <div key={`${r.kind || 'recipe'}-${r.id}-${i}`} className="unit-item">
+                    <span className="info-value">
+                      {r.recipe_name}
+                      {r.kind === 'mapping' && <span className="badge badge-neutral" style={{ marginLeft: 6 }}>Toast mapping</span>}
+                    </span>
                     <span className="vendor-meta">
                       {r.quantity} {r.unit}
                     </span>

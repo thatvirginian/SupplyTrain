@@ -18,6 +18,11 @@
 #   inventory        Inv Templates (admin) and Inventories (staff)
 #   operators        Employee PINs: Toast employees an admin gave a PIN sign their work on a
 #                    shared login (name + PIN, must be clocked in); see core/operators.py
+#   recipes          Recipes: versions with dates (draft -> publish, backdating, corrections),
+#                    lines (product or sub-recipe), alternate yields, change log
+#   toast_mapping    The Toast menu (refreshed from Toast), mapping rules (Toast item/option ->
+#                    products and recipes), the mapping queue, and the live theoretical-usage
+#                    translator (Toast sales or a hand-built order -> product amounts)
 #
 # Files are named after what they handle, ending in _routes.py (HTTP endpoints).
 # Business logic and PDF builders will live next to them as *_service.py / *_pdf.py.
@@ -52,6 +57,10 @@ def register_features(app):
     from features.inventory.inventory_template_routes import bp as inventory_template_routes_bp
     from features.inventory.inventory_count_routes import bp as inventory_count_routes_bp
     from features.inventory.inventory_daily_routes import bp as inventory_daily_routes_bp
+    from features.recipes.recipe_routes import bp as recipe_routes_bp
+    from features.toast_mapping.toast_menu_routes import bp as toast_menu_routes_bp
+    from features.toast_mapping.mapping_rule_routes import bp as mapping_rule_routes_bp
+    from features.toast_mapping.theoretical_routes import bp as theoretical_routes_bp
 
     app.register_blueprint(location_routes_bp)
     app.register_blueprint(unit_and_category_routes_bp)
@@ -78,3 +87,7 @@ def register_features(app):
     app.register_blueprint(inventory_template_routes_bp)
     app.register_blueprint(inventory_count_routes_bp)
     app.register_blueprint(inventory_daily_routes_bp)
+    app.register_blueprint(recipe_routes_bp)
+    app.register_blueprint(toast_menu_routes_bp)
+    app.register_blueprint(mapping_rule_routes_bp)
+    app.register_blueprint(theoretical_routes_bp)

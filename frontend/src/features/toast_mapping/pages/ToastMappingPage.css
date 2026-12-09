@@ -1,0 +1,48 @@
+/* features/toast_mapping/pages/ToastMappingPage.css — Toast Mapping (tm-) */
+
+.tm-tabs { display: flex; gap: 4px; margin-bottom: 16px; border-bottom: 1px solid var(--border); }
+.tm-tab {
+  background: none; border: none; padding: 8px 14px; cursor: pointer; font: inherit;
+  color: var(--text-muted); border-bottom: 2px solid transparent; margin-bottom: -1px;
+}
+.tm-tab.is-active { color: var(--text-primary); border-bottom-color: var(--accent); font-weight: 600; }
+
+.tm-date { width: 150px; }
+.tm-to { color: var(--text-muted); }
+.tm-hint { color: var(--text-muted); font-size: 0.85rem; margin: 4px 0 12px; }
+.tm-muted { color: var(--text-muted); font-size: 0.85rem; }
+.tm-num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+th.tm-num { text-align: right; }
+
+.tm-summary { display: flex; flex-wrap: wrap; gap: 16px; align-items: baseline; margin: 8px 0 12px; }
+.tm-caret { display: inline-block; width: 16px; color: var(--text-muted); }
+.tm-badge { margin-left: 6px; }
+
+.tm-detail td { background: var(--bg-hover); }
+.tm-split { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; padding: 4px 0 8px 16px; }
+.tm-detail-title { font-weight: 600; margin: 4px 0 6px; }
+.tm-line { display: flex; justify-content: space-between; gap: 12px; padding: 3px 0; border-bottom: 1px dashed var(--border); }
+.tm-line:last-child { border-bottom: none; }
+
+.tm-card { margin-top: 16px; padding: 16px; }
+.tm-h2 { font-size: 1.05rem; margin: 0 0 8px; }
+.tm-unmapped { color: var(--error); font-size: 0.85rem; }
+
+.tm-build-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
+.tm-item-rule { margin: 12px 0; }
+.tm-group { margin-top: 12px; }
+.tm-group-name { font-weight: 600; margin-bottom: 4px; }
+.tm-option { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 3px 0; cursor: pointer; }
+.tm-option-name { min-width: 180px; }
+.tm-chip {
+  display: inline-block; padding: 1px 8px; margin: 1px 4px 1px 0; border-radius: 10px;
+  background: var(--bg-hover); font-size: 0.85rem; white-space: nowrap;
+}
+.tm-chip.is-minus { background: var(--accent-soft); }
+.tm-build-actions { margin-top: 16px; }
+.tm-plate { margin-top: 12px; max-width: 520px; }
+
+@media (max-width: 768px) {
+  .tm-split { grid-template-columns: 1fr; }
+  .tm-option-name { min-width: 0; }
+}

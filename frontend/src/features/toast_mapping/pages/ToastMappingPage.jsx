@@ -1,13 +1,377 @@
+// =============================================================================
+// features/toast_mapping/pages/ToastMappingPage.jsx      URL: /mapping   (admins)
+// =============================================================================
+// First page of the recipe / Toast mapping feature: a place to SEE the live
+// translator work before the editing pages are built. Three tabs:
+//
+//   Theoretical  pick stores + business days -> what the sales used, per
+//                product (store view stops at M- products; commissary view
+//                breaks them down). Click a product: which items used it.
+//                Also: what sold with no mapping, and lines that couldn't be
+//                used (no unit conversion, product missing ...).
+//   To map       what sold without a mapping rule lately, most sold first
+//   Item build   search a Toast item: its own lines, then every modifier group
+//                and option with what it uses. Tick options and "Build one"
+//                to see the total for one plate.
+//
+// Days are BUSINESS days. Counts are at night after close, so to match a
+// count window use (start count day + 1) .. end count day.
+// Data: POST /api/theoretical/run, GET /api/toast-map/queue,
+//       GET /api/toast-menu/search, GET /api/toast-menu/items/<guid>/build
+// =============================================================================
+import { useState, useEffect, Fragment } from 'react'
+import axios from 'axios'
+import { useDebounce } from '../../../core/hooks/useDebounce.js'
+import '../../../core/styles/shared-ui.css'
+import './ToastMappingPage.css'
+
+const localDay = (offset = 0) => {
+  const d = new Date()
+  d.setDate(d.getDate() + offset)
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+}
+const num = (v, max = 2) => (v === null || v === undefined) ? '—'
+  : Number(v).toLocaleString(undefined, { maximumFractionDigits: max })
+const errText = (e) => e.response?.data?.error || 'Something went wrong.'
+
+const TABS = [
+  { key: 'run',   label: 'Theoretical' },
+  { key: 'queue', label: 'To map' },
+  { key: 'build', label: 'Item build' },
+]
+
 export default function ToastMappingPage() {
+  const [tab, setTab] = useState('run')
+  const [buildGuid, setBuildGuid] = useState(null)
+  const openItem = (guid) => { setBuildGuid(guid); setTab('build') }
+
   return (
     <div className="page">
       <div className="page-header">
         <div>
-          <h1 className="page-title">Dashboard</h1>
-          <p className="page-subtitle">Overview across all locations</p>
+          <h1 className="page-title">Toast Mapping</h1>
+          <p className="page-subtitle">Toast sales → mapping rules → recipes → products, calculated live</p>
         </div>
       </div>
-      <p style={{ color: 'var(--text-muted)' }}>Coming soon.</p>
+      <div className="tm-tabs">
+        {TABS.map(t => (
+          <button key={t.key} className={`tm-tab ${tab === t.key ? 'is-active' : ''}`} onClick={() => setTab(t.key)}>
+            {t.label}
+          </button>
+        ))}
+      </div>
+      {tab === 'run'   && <TheoreticalTab />}
+      {tab === 'queue' && <QueueTab onOpenItem={openItem} />}
+      {tab === 'build' && <BuildTab guid={buildGuid} setGuid={setBuildGuid} />}
     </div>
+  )
+}
+
+// ── Theoretical ──────────────────────────────────────────────────────────────
+
+function TheoreticalTab() {
+  const [locations, setLocations] = useState([])
+  const [store,  setStore]  = useState('all')
+  const [first,  setFirst]  = useState(localDay(-7))
+  const [last,   setLast]   = useState(localDay(-1))
+  const [level,  setLevel]  = useState('store')
+  const [search, setSearch] = useState('')
+  const [data,   setData]   = useState(null)
+  const [busy,   setBusy]   = useState(false)
+  const [error,  setError]  = useState(null)
+  const [open,   setOpen]   = useState(null)
+
+  useEffect(() => {
+    axios.get('/api/locations').then(r => setLocations(r.data)).catch(() => {})
+  }, [])
+
+  const run = async () => {
+    setBusy(true); setError(null); setOpen(null)
+    try {
+      const res = await axios.post('/api/theoretical/run', {
+        source: 'sales', stores: store === 'all' ? 'all' : [store], first_day: first, last_day: last, level,
+      })
+      setData(res.data)
+    } catch (e) {
+      setError(errText(e)); setData(null)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const q = search.trim().toLowerCase()
+  const products = (data?.products || []).filter(p => !q || (p.name || '').toLowerCase().includes(q))
+
+  return (
+    <>
+      <div className="filter-bar">
+        <select className="input filter-select" value={store} onChange={e => setStore(e.target.value)}>
+          <option value="all">All stores</option>
+          {locations.map(l => <option key={l.store_guid} value={l.store_guid}>{l.location_name}</option>)}
+        </select>
+        <input className="input tm-date" type="date" value={first} onChange={e => setFirst(e.target.value)} aria-label="First business day" />
+        <span className="tm-to">to</span>
+        <input className="input tm-date" type="date" value={last} onChange={e => setLast(e.target.value)} aria-label="Last business day" />
+        <select className="input filter-select" value={level} onChange={e => setLevel(e.target.value)}>
+          <option value="store">Store view (stops at M- products)</option>
+          <option value="commissary">Commissary view (breaks M- products down)</option>
+        </select>
+        <button className="btn btn-primary" onClick={run} disabled={busy}>{busy ? 'Running…' : 'Run'}</button>
+      </div>
+      <p className="tm-hint">Business days. To match a count window, start the day after the first count.</p>
+      {error && <div className="alert alert-error">{error}</div>}
+
+      {data && (
+        <>
+          <div className="tm-summary">
+            <span><b>{num(data.coverage.items_pct, 1)}%</b> of items sold mapped</span>
+            <span><b>{num(data.coverage.options_pct, 1)}%</b> of options</span>
+            <span>{num(data.selections, 0)} sale lines</span>
+            {data.floors_applied > 0 && <span title="A product's total for one sold item would have gone below zero (a 'No' line with nothing to take from)">{data.floors_applied} floor{data.floors_applied === 1 ? '' : 's'} applied</span>}
+            <span className="tm-muted">{data.seconds}s</span>
+          </div>
+
+          <div className="filter-bar">
+            <input className="input filter-search" placeholder="Find a product…" value={search} onChange={e => setSearch(e.target.value)} />
+          </div>
+          <div className="table-wrap">
+            <table>
+              <thead><tr><th>Product</th><th className="tm-num">Theoretical</th><th>Unit</th></tr></thead>
+              <tbody>
+                {products.map(p => (
+                  <Fragment key={p.product_id}>
+                    <tr className="row-link" onClick={() => setOpen(open === p.product_id ? null : p.product_id)}>
+                      <td>
+                        <span className="tm-caret">{open === p.product_id ? '▾' : '▸'}</span>{p.name}
+                        {p.made_by_recipe_id && level === 'store' && <span className="badge badge-neutral tm-badge">commissary</span>}
+                      </td>
+                      <td className="tm-num">{num(p.base_qty)}</td>
+                      <td>{p.base_unit}</td>
+                    </tr>
+                    {open === p.product_id && (
+                      <tr className="tm-detail"><td colSpan={3}>
+                        <div className="tm-split">
+                          <div>
+                            <div className="tm-detail-title">Used in (sold items)</div>
+                            {p.used_in.slice(0, 25).map(u => (
+                              <div key={u.item} className="tm-line">
+                                <span>{u.item} <span className="tm-muted">× {num(u.sold, 0)}</span></span>
+                                <span className="tm-num">{num(u.amount)}</span>
+                              </div>
+                            ))}
+                          </div>
+                          <div>
+                            <div className="tm-detail-title">Through</div>
+                            {p.via.slice(0, 25).map(v => (
+                              <div key={v.via} className="tm-line">
+                                <span>{v.via}</span><span className="tm-num">{num(v.amount)}</span>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      </td></tr>
+                    )}
+                  </Fragment>
+                ))}
+              </tbody>
+            </table>
+          </div>
+
+          {data.unmapped.length > 0 && (
+            <div className="card tm-card">
+              <h2 className="tm-h2">Sold with no mapping ({data.unmapped.length})</h2>
+              {data.unmapped.slice(0, 40).map(u => (
+                <div key={`${u.toast_guid}:${u.role}`} className="tm-line">
+                  <span>{u.name} <span className="badge badge-neutral tm-badge">{u.role}</span>
+                    {u.under?.length > 0 && <span className="tm-muted"> under {u.under.map(x => x.item).join(', ')}</span>}</span>
+                  <span className="tm-num">{num(u.qty_sold, 0)}</span>
+                </div>
+              ))}
+            </div>
+          )}
+          {data.problems.length > 0 && (
+            <div className="card tm-card">
+              <h2 className="tm-h2">Lines that couldn't be used ({data.problems.length})</h2>
+              <p className="tm-hint">Counted per sold line. Usually a missing unit conversion: add it on the product page.</p>
+              {data.problems.slice(0, 40).map(x => (
+                <div key={x.problem} className="tm-line">
+                  <span>{x.problem} <span className="tm-muted">e.g. {x.example}</span></span>
+                  <span className="tm-num">{num(x.qty_sold, 0)}</span>
+                </div>
+              ))}
+            </div>
+          )}
+        </>
+      )}
+    </>
+  )
+}
+
+// ── To map ───────────────────────────────────────────────────────────────────
+
+function QueueTab({ onOpenItem }) {
+  const [days, setDays] = useState(14)
+  const [data, setData] = useState(null)
+  const [error, setError] = useState(null)
+
+  useEffect(() => {
+    let alive = true
+    setData(null); setError(null)
+    axios.get('/api/toast-map/queue', { params: { days } })
+      .then(r => { if (alive) setData(r.data) })
+      .catch(e => { if (alive) setError(errText(e)) })
+    return () => { alive = false }
+  }, [days])
+
+  return (
+    <>
+      <div className="filter-bar">
+        <select className="input filter-select" value={days} onChange={e => setDays(Number(e.target.value))}>
+          {[7, 14, 28].map(d => <option key={d} value={d}>Last {d} days, all stores</option>)}
+        </select>
+        {data && <span className="tm-muted">{num(data.coverage.items_pct, 1)}% of items · {num(data.coverage.options_pct, 1)}% of options mapped · {data.items_on_menu_without_rule} items on the menu have no rule</span>}
+      </div>
+      {error && <div className="alert alert-error">{error}</div>}
+      {!data && !error && <div className="spinner">Loading...</div>}
+      {data && (
+        <div className="table-wrap">
+          <table>
+            <thead><tr><th>Sold as</th><th>Name</th><th className="tm-num">Sold</th><th>Under</th><th>Same name, mapped</th></tr></thead>
+            <tbody>
+              {data.queue.map(u => (
+                <tr key={`${u.toast_guid}:${u.role}`} className={u.role === 'item' ? 'row-link' : ''}
+                  onClick={() => u.role === 'item' && onOpenItem(u.toast_guid)}>
+                  <td><span className="badge badge-neutral">{u.role}</span></td>
+                  <td>{u.name}</td>
+                  <td className="tm-num">{num(u.qty_sold, 0)}</td>
+                  <td className="tm-muted">{(u.under || []).map(x => x.item).join(', ')}</td>
+                  <td className="tm-muted">{u.suggestions?.length ? `${u.suggestions.length} rule${u.suggestions.length === 1 ? '' : 's'}` : ''}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </>
+  )
+}
+
+// ── Item build ───────────────────────────────────────────────────────────────
+
+function RuleLines({ rule }) {
+  if (!rule) return <span className="tm-unmapped">no mapping</span>
+  if (rule.no_usage) return <span className="tm-muted">uses nothing</span>
+  return (
+    <span>
+      {rule.lines.map((l, i) => (
+        <span key={i} className={`tm-chip ${l.quantity < 0 ? 'is-minus' : ''}`} title={l.note || ''}>
+          {l.quantity > 0 ? '+' : ''}{num(l.quantity)} {l.unit} {l.name || '(missing)'}{l.recipe_id ? ' (recipe)' : ''}
+        </span>
+      ))}
+      {rule.context_type !== 'default' && <span className="tm-muted"> · {rule.context_type.replace('_', ' ')}</span>}
+    </span>
+  )
+}
+
+function BuildTab({ guid, setGuid }) {
+  const [search, setSearch] = useState('')
+  const debounced = useDebounce(search, 300)
+  const [results, setResults] = useState([])
+  const [build, setBuild] = useState(null)
+  const [picked, setPicked] = useState({})        // option guid -> {guid, option_group_guid}
+  const [plate, setPlate] = useState(null)
+  const [error, setError] = useState(null)
+
+  useEffect(() => {
+    if (!debounced.trim()) { setResults([]); return }
+    axios.get('/api/toast-menu/search', { params: { q: debounced, kind: 'item' } })
+      .then(r => setResults(r.data.results)).catch(() => setResults([]))
+  }, [debounced])
+
+  useEffect(() => {
+    setBuild(null); setPicked({}); setPlate(null); setError(null)
+    if (!guid) return
+    axios.get(`/api/toast-menu/items/${guid}/build`).then(r => setBuild(r.data)).catch(e => setError(errText(e)))
+  }, [guid])
+
+  const toggle = (opt, group) => setPicked(prev => {
+    const n = { ...prev }
+    if (n[opt.guid]) delete n[opt.guid]; else n[opt.guid] = { guid: opt.guid, option_group_guid: group.guid, name: opt.name }
+    return n
+  })
+
+  const buildOne = async () => {
+    try {
+      const res = await axios.post('/api/theoretical/run', {
+        source: 'order',
+        items: [{ item_guid: build.guid, menu_group_guid: build.menu_groups[0]?.guid, quantity: 1, name: build.name,
+                  options: Object.values(picked) }],
+      })
+      setPlate(res.data)
+    } catch (e) { setError(errText(e)) }
+  }
+
+  const renderGroups = (groups, depth) => groups.map(g => (
+    <div key={`${g.guid}:${depth}`} className="tm-group" style={{ marginLeft: depth * 16 }}>
+      <div className="tm-group-name">{g.name}
+        <span className="tm-muted"> · pick {g.min_selections ?? 0}–{g.max_selections ?? '∞'}</span>
+      </div>
+      {g.options.map(o => (
+        <div key={o.guid}>
+          <label className="tm-option">
+            {depth === 0 && <input type="checkbox" checked={!!picked[o.guid]} onChange={() => toggle(o, g)} />}
+            <span className="tm-option-name">{o.name}</span>
+            <RuleLines rule={o.rule} />
+            {o.other_places?.length > 0 && <span className="tm-muted"> · {o.other_places.length} other place{o.other_places.length === 1 ? '' : 's'}</span>}
+          </label>
+          {o.groups?.length > 0 && renderGroups(o.groups, depth + 1)}
+        </div>
+      ))}
+    </div>
+  ))
+
+  return (
+    <>
+      <div className="filter-bar">
+        <input className="input filter-search" placeholder="Find a Toast item…" value={search} onChange={e => setSearch(e.target.value)} />
+      </div>
+      {results.length > 0 && !build && (
+        <div className="card tm-card">
+          {results.map(r => (
+            <div key={r.guid} className="tm-line row-link" onClick={() => { setGuid(r.guid); setSearch('') }}>
+              <span>{r.name} <span className="tm-muted">{r.found_in}</span></span>
+              <span>{r.mapped ? <span className="badge badge-neutral">mapped</span> : <span className="tm-unmapped">not mapped</span>}</span>
+            </div>
+          ))}
+        </div>
+      )}
+      {error && <div className="alert alert-error">{error}</div>}
+      {build && (
+        <div className="card tm-card">
+          <div className="tm-build-head">
+            <div>
+              <h2 className="tm-h2">{build.name}</h2>
+              <div className="tm-muted">{build.menu_groups.map(m => `${m.under || ''} › ${m.name}`).join(' · ')}</div>
+            </div>
+            <button className="btn btn-ghost btn-sm" onClick={() => setGuid(null)}>✕</button>
+          </div>
+          <div className="tm-item-rule"><b>Always:</b> <RuleLines rule={build.rule} /></div>
+          {renderGroups(build.modifier_groups, 0)}
+          <div className="tm-build-actions">
+            <button className="btn btn-primary" onClick={buildOne}>Build one ({Object.keys(picked).length} option{Object.keys(picked).length === 1 ? '' : 's'})</button>
+          </div>
+          {plate && (
+            <div className="tm-plate">
+              <div className="tm-detail-title">One plate uses</div>
+              {plate.products.map(p => (
+                <div key={p.product_id} className="tm-line"><span>{p.name}</span><span className="tm-num">{num(p.base_qty, 3)} {p.base_unit}</span></div>
+              ))}
+              {plate.unmapped.map(u => <div key={u.toast_guid} className="tm-line tm-unmapped"><span>{u.name}: no mapping</span></div>)}
+              {plate.problems.map(x => <div key={x.problem} className="tm-line tm-unmapped"><span>{x.problem}</span></div>)}
+            </div>
+          )}
+        </div>
+      )}
+    </>
   )
 }

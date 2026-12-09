@@ -253,7 +253,7 @@ export default function ProductListPage() {
                       }
                     </td>
                     <td>
-                      {p.has_recipe
+                      {p.used_in_recipe
                         ? <span className="badge badge-success">Yes</span>
                         : <span className="badge badge-neutral">No</span>
                       }
