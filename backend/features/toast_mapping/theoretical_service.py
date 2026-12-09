@@ -5,7 +5,9 @@
 # Calculated LIVE every time (nothing is stored). Input is either Toast sales
 # (stores + business dates) or a hand-built order ("what would I need").
 #
-#   iter_sales(conn, stores, first_day, last_day, dining_options=None) -> batches of [selection]
+#   iter_sales(conn, stores, first_day, last_day, dining_options=None, stats=None)
+#                                        -> batches of [selection]; stats gets the seconds spent
+#                                           reading orders / checks / sale lines and building rows
 #                                        (whole orders per batch, so memory stays small)
 #   load_sales(...)                      -> [selection] (all batches; small periods)
 #   menu_names(conn)                     -> {guid: name} for labels
@@ -54,6 +56,7 @@
 # choice that was not picked). Each clamp is counted in the result.
 # =============================================================================
 
+import time
 from collections import defaultdict
 from datetime import date
 
@@ -76,7 +79,7 @@ def day_from_int(n):
 
 # ── Input: Toast sales ─────────────────────────────────────────────────────────
 
-def iter_sales(conn, stores, first_day, last_day, dining_options=None):
+def iter_sales(conn, stores, first_day, last_day, dining_options=None, stats=None):
     """The selections of the good orders / checks of these stores and business days, in
     batches of whole orders (a sold item never spans two batches), so a long period never
     sits in memory at once. Voided lines are included: their whole subtree is skipped later.
@@ -93,21 +96,35 @@ def iter_sales(conn, stores, first_day, last_day, dining_options=None):
     if dining_options:
         sql += " AND dining_option_guid = ANY(:dos)"
         params['dos'] = [str(d) for d in dining_options]
+    st = stats if stats is not None else {}
+    for k in ('orders_s', 'checks_s', 'lines_s', 'build_s', 'orders', 'lines', 'batches'):
+        st.setdefault(k, 0)
+    t = time.perf_counter()
     orders = {r.order_guid: (int(r.business_date), r.location_id) for r in conn.execute(text(sql), params).fetchall()}
+    st['orders_s'] += time.perf_counter() - t
+    st['orders'] += len(orders)
     ids = sorted(orders)
     for i in range(0, len(ids), ORDER_CHUNK):
         part = ids[i:i + ORDER_CHUNK]
+        t = time.perf_counter()
         bad_checks = {r.check_guid for r in conn.execute(text("""
             SELECT check_guid FROM toast_order_checks
             WHERE order_guid = ANY(:ids) AND (voided IS TRUE OR deleted IS TRUE)
         """), {'ids': part}).fetchall()}
-        batch = []
-        for r in conn.execute(text("""
+        st['checks_s'] += time.perf_counter() - t
+        t = time.perf_counter()
+        rows = conn.execute(text("""
                 SELECT selection_guid, parent_guid, check_guid, order_guid, depth, item_guid, item_group_guid,
                        option_group_guid, pre_modifier_guid, display_name, selection_type, quantity, voided
                 FROM toast_order_selections
                 WHERE order_guid = ANY(:ids)
-            """), {'ids': part}).fetchall():
+            """), {'ids': part}).fetchall()
+        st['lines_s'] += time.perf_counter() - t
+        st['lines'] += len(rows)
+        st['batches'] += 1
+        t = time.perf_counter()
+        batch = []
+        for r in rows:
             if r.check_guid in bad_checks:
                 continue
             bd, loc = orders[r.order_guid]
@@ -119,6 +136,7 @@ def iter_sales(conn, stores, first_day, last_day, dining_options=None):
                 'quantity': float(r.quantity or 0), 'voided': bool(r.voided),
                 'business_date': bd, 'location_id': loc,
             })
+        st['build_s'] += time.perf_counter() - t
         yield batch
 
 

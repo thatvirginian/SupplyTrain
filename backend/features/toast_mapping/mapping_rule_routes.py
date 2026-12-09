@@ -26,11 +26,12 @@
 #   PUT    /api/toast-map/rules/<id>/dates       change_rule_dates {effective_from, preview?}
 #   POST   /api/toast-map/rules/<id>/end         end_rule          {last_day}
 #   DELETE /api/toast-map/rules/<id>             delete_rule       (a mistake; logged)
-#   GET    /api/toast-map/queue                  get_mapping_queue ?days=14 &stores=
+#   GET    /api/toast-map/queue                  get_mapping_queue ?days=7 &stores=  (+ timing)
 # =============================================================================
 
 import logging
 import os
+import time
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -41,7 +42,7 @@ from core.auth import admin_required
 from core.database import get_engine
 from features.recipes.recipe_service import (
     LineError, DateError, check_product_line, check_recipe_line, place_new, move_start, log, ONE_DAY)
-from features.toast_mapping.theoretical_routes import compare_runs, InputError, sales_period
+from features.toast_mapping.theoretical_routes import compare_runs, InputError, sales_period, timing_summary
 from features.toast_mapping.theoretical_service import Catalog, Translation, iter_sales, menu_names
 
 logger = logging.getLogger(__name__)
@@ -294,12 +295,13 @@ def delete_rule(rule_id):
 @bp.route('/toast-map/queue', methods=['GET'])
 @admin_required
 def get_mapping_queue():
-    """What sold without a rule in the last N days (default 14, all stores), most sold first,
+    """What sold without a rule in the last N days (default 7, all stores), most sold first,
     with suggestions: rules on other GUIDs with the same name."""
+    t0 = time.perf_counter()
     try:
-        days = max(1, min(int(request.args.get('days') or 14), 92))
+        days = max(1, min(int(request.args.get('days') or 7), 92))
     except ValueError:
-        days = 14
+        days = 7
     stores = request.args.get('stores')
     body = {'stores': stores.split(',') if stores else 'all'}
     with get_engine().connect() as conn:
@@ -308,9 +310,14 @@ def get_mapping_queue():
         except InputError as e:
             return jsonify({'error': str(e)}), 400
         tr = Translation(Catalog(conn), names=menu_names(conn))
-        for batch in iter_sales(conn, stores, first, last):
+        stats, tr_s = {}, 0.0
+        for batch in iter_sales(conn, stores, first, last, stats=stats):
+            t = time.perf_counter()
             tr.add(batch)
+            tr_s += time.perf_counter() - t
+        t = time.perf_counter()
         res = tr.result()
+        tr_s += time.perf_counter() - t
         queue = res['unmapped']
         lower = list({(u['name'] or '').lower() for u in queue})
         sugg = {}
@@ -330,4 +337,5 @@ def get_mapping_queue():
         """)).scalar()
     return jsonify({'period': {'first_day': first, 'last_day': last, 'stores': len(stores)},
                     'coverage': res['coverage'], 'queue': queue,
-                    'items_on_menu_without_rule': never})
+                    'items_on_menu_without_rule': never,
+                    'timing': timing_summary(stats, tr_s, time.perf_counter() - t0)})

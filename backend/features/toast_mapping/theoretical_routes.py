@@ -22,7 +22,8 @@
 # Answer: products (base quantity + base unit, where they were used), unmapped
 # (sold with no rule, most sold first), problems (lines that could not be used:
 # no conversion, product missing ...), coverage (% of items / options sold that
-# have a rule), and the safety-floor count.
+# have a rule), the safety-floor count, and timing (seconds per step: reading
+# orders / checks / sale lines, building rows, translating, other).
 #
 # Count windows: counts happen at night after close, so a count-to-count window
 # covers business days (start count day + 1) .. end count day. The caller picks
@@ -71,6 +72,17 @@ class InputError(Exception):
     pass
 
 
+def timing_summary(stats, translate_s, total_s):
+    """Seconds per step, shown on the page and logged, to see where a slow run spends its time."""
+    out = {k: (round(v, 2) if k.endswith('_s') else v) for k, v in stats.items()}
+    out['translate_s'] = round(translate_s, 2)
+    out['total_s'] = round(total_s, 2)
+    known = sum(stats.get(k, 0) for k in ('orders_s', 'checks_s', 'lines_s', 'build_s')) + translate_s
+    out['other_s'] = round(max(total_s - known, 0), 2)
+    logger.info('theoretical timing: %s', out)
+    return out
+
+
 def all_stores(conn):
     return [r[0] for r in conn.execute(text("""
         SELECT store_guid::text FROM locations WHERE store_guid IS NOT NULL AND is_commissary IS NOT TRUE
@@ -105,7 +117,8 @@ def run_theoretical():
     level = data.get('level') or 'store'
     if level not in ('store', 'commissary'):
         return jsonify({'error': 'level is store or commissary'}), 400
-    t0 = time.time()
+    t0 = time.perf_counter()
+    stats, tr_s = {}, 0.0
     try:
         with get_engine().connect() as conn:
             cat = Catalog(conn, use_drafts=bool(data.get('use_drafts')))
@@ -116,15 +129,20 @@ def run_theoretical():
                 period = {'source': 'order', 'day': day}
             else:
                 stores, first, last, dos = sales_period(conn, data)
-                for batch in iter_sales(conn, stores, first, last, dos):
+                for batch in iter_sales(conn, stores, first, last, dos, stats=stats):
+                    t = time.perf_counter()
                     tr.add(batch)
+                    tr_s += time.perf_counter() - t
                 period = {'source': 'sales', 'stores': stores, 'first_day': first, 'last_day': last,
                           'dining_options': dos}
     except InputError as e:
         return jsonify({'error': str(e)}), 400
+    t = time.perf_counter()
     res = tr.result()
+    tr_s += time.perf_counter() - t
     res['period'] = period
-    res['seconds'] = round(time.time() - t0, 2)
+    res['timing'] = timing_summary(stats, tr_s, time.perf_counter() - t0)
+    res['seconds'] = res['timing']['total_s']
     return jsonify(res)
 
 
