@@ -5,9 +5,9 @@
 # Calculated LIVE every time (nothing is stored). Input is either Toast sales
 # (stores + business dates) or a hand-built order ("what would I need").
 #
-#   iter_sales(conn, stores, first_day, last_day, dining_options=None, stats=None, workers=4)
+#   iter_sales(conn, stores, first_day, last_day, dining_options=None, stats=None, workers=1)
 #                                        -> one batch of [selection] per store, read on the
-#                                           sales server through dblink (4 stores at a time);
+#                                           sales server through dblink, one store at a time;
 #                                           stats gets the seconds spent. SalesReadError if
 #                                           the sales cannot be read
 #   load_sales(...)                      -> [selection] (all batches; small periods)
@@ -58,6 +58,7 @@
 # =============================================================================
 
 import re
+import threading
 import time
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from collections import defaultdict
@@ -69,8 +70,18 @@ PRECEDENCE = ('parent', 'item', 'option_group', 'menu_group', 'default')
 SKIP_TYPES = {'SPECIAL_REQUEST', 'TOAST_CARD_SELL', 'TOAST_CARD_RELOAD'}
 MAX_DEPTH = 12
 SALES_SERVER = 'toast_order_data'   # the foreign server; dblink uses its login
-SALES_WORKERS = 4                   # stores read at the same time
+SALES_WORKERS = 1                   # stores read at the same time (tested 2026-12-09: 4 at a
+                                    # time was no faster; the sales server's disk is the limit)
 GUID_RE = re.compile(r'^[0-9A-Za-z-]{1,64}$')
+
+# The sales server is shared with the ETL and other tools and has few free connection
+# slots (2026-12-09: ~35 of ~40 in use). Each store read opens one connection there, so
+# at most SALES_MAX_READS reads run at once in this process (gunicorn has 2 workers, so
+# at most 2 connections from reports). Another report waits its turn, up to
+# SALES_WAIT_SECONDS, then gets a "busy, try again" message instead of a new connection.
+SALES_MAX_READS = 1
+SALES_WAIT_SECONDS = 60
+_sales_slots = threading.BoundedSemaphore(SALES_MAX_READS)
 
 
 def int_day(d):
@@ -136,17 +147,24 @@ def _remote_sql(store, d1, d2, dining_options):
 
 def _read_store(conn, store, d1, d2, dining_options):
     """(store, [selection], seconds) for one store's period: one query on the sales server."""
+    sql = _remote_sql(store, d1, d2, dining_options)
+    if not _sales_slots.acquire(timeout=SALES_WAIT_SECONDS):
+        raise SalesReadError('The sales database is busy with another report. Try again in a minute.')
     t = time.perf_counter()
     try:
-        rows = conn.execute(text(_LOCAL_SQL), {'srv': SALES_SERVER,
-                                               'sql': _remote_sql(store, d1, d2, dining_options)}).fetchall()
+        rows = conn.execute(text(_LOCAL_SQL), {'srv': SALES_SERVER, 'sql': sql}).fetchall()
     except SalesReadError:
         raise
     except Exception as e:
-        msg = str(getattr(e, 'orig', e)).strip().splitlines()[0] if str(e) else type(e).__name__
+        lines = [x.strip() for x in str(getattr(e, 'orig', e)).splitlines() if x.strip()]
+        # keep Postgres' DETAIL / HINT (why dblink could not connect), drop the SQL echo
+        msg = ' '.join(x for x in lines[:4] if not x.startswith(('[SQL', 'LINE', '^', '(Background'))) \
+            or type(e).__name__
         if 'dblink' in msg and ('does not exist' in msg or 'not exist' in msg):
             msg = 'the dblink extension is not installed on the SupplyTrain database (CREATE EXTENSION dblink)'
         raise SalesReadError(f'Could not read sales for store {store}: {msg}') from None
+    finally:
+        _sales_slots.release()
     batch = [{
         'selection_guid': r.selection_guid, 'parent_guid': r.parent_guid, 'check_guid': r.check_guid,
         'depth': r.depth or 0, 'item_guid': r.item_guid, 'item_group_guid': r.item_group_guid,

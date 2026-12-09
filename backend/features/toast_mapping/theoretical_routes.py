@@ -23,7 +23,7 @@
 # (sold with no rule, most sold first), problems (lines that could not be used:
 # no conversion, product missing ...), coverage (% of items / options sold that
 # have a rule), the safety-floor count, and timing (seconds per step: reading
-# the sales (one query per store on the sales server, 4 stores at a time),
+# the sales (one query per store on the sales server, one store at a time),
 # translating, other).
 #
 # Count windows: counts happen at night after close, so a count-to-count window
