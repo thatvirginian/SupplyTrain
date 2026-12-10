@@ -9,6 +9,9 @@
 #    "stores": ["<store guid>", ...] | "all",
 #    "first_day": "2026-11-30", "last_day": "2026-12-03",   days the orders were made
 #                                               (estimated fulfillment time, store time zone)
+#    "first_time": "11:00", "last_time": "14:00",   optional, local: start at first_time on
+#                                               the first day, stop before last_time on the
+#                                               last day (none = whole days)
 #    "dining_options": ["<guid>", ...],         optional
 #    "level": "store" | "commissary",           default store
 #    "use_drafts": false,                       true = recipe drafts instead of published
@@ -121,6 +124,22 @@ def sales_period(conn, data, default_days=None):
     return stores, first, last, data.get('dining_options') or None
 
 
+def sales_times(data, first, last):
+    """(first_time, last_time) as 'HH:MM' or None, checked."""
+    out = []
+    for k in ('first_time', 'last_time'):
+        v = (data.get(k) or '').strip()[:5]
+        if v:
+            try:
+                datetime.strptime(v, '%H:%M')
+            except ValueError:
+                raise InputError(f'{k} must be HH:MM')
+        out.append(v or None)
+    if first == last and out[0] and out[1] and out[1] <= out[0]:
+        raise InputError('The end time is not after the start time')
+    return out[0], out[1]
+
+
 @bp.route('/theoretical/run', methods=['POST'])
 @admin_required
 def run_theoretical():
@@ -140,12 +159,14 @@ def run_theoretical():
                 period = {'source': 'order', 'day': day}
             else:
                 stores, first, last, dos = sales_period(conn, data)
-                for batch in iter_sales(conn, stores, first, last, dos, stats=stats):
+                t_first, t_last = sales_times(data, first, last)
+                for batch in iter_sales(conn, stores, first, last, dos, stats=stats,
+                                        first_time=t_first, last_time=t_last):
                     t = time.perf_counter()
                     tr.add(batch)
                     tr_s += time.perf_counter() - t
                 period = {'source': 'sales', 'stores': stores, 'first_day': first, 'last_day': last,
-                          'dining_options': dos}
+                          'first_time': t_first, 'last_time': t_last, 'dining_options': dos}
     except InputError as e:
         return jsonify({'error': str(e)}), 400
     t = time.perf_counter()

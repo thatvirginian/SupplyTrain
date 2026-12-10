@@ -139,6 +139,8 @@ function TheoreticalTab() {
   const [store,  setStore]  = useState('all')
   const [first,  setFirst]  = useState(localDay(-7))
   const [last,   setLast]   = useState(localDay(-1))
+  const [firstTime, setFirstTime] = useState('')   // '' = from the start of the first day
+  const [lastTime,  setLastTime]  = useState('')   // '' = to the end of the last day
   const [level,  setLevel]  = useState('store')
   const [search, setSearch] = useState('')
   const [data,   setData]   = useState(null)
@@ -154,7 +156,8 @@ function TheoreticalTab() {
     setBusy(true); setError(null); setOpen(null)
     try {
       const res = await axios.post('/api/theoretical/run', {
-        source: 'sales', stores: store === 'all' ? 'all' : [store], first_day: first, last_day: last, level,
+        source: 'sales', stores: store === 'all' ? 'all' : [store], first_day: first, last_day: last,
+        first_time: firstTime || null, last_time: lastTime || null, level,
       })
       setData(res.data)
     } catch (e) {
@@ -174,16 +177,24 @@ function TheoreticalTab() {
           <option value="all">All stores</option>
           {locations.map(l => <option key={l.store_guid} value={l.store_guid}>{l.location_name}</option>)}
         </select>
-        <input className="input tm-date" type="date" value={first} onChange={e => setFirst(e.target.value)} aria-label="First business day" />
+        <div className="tm-when">
+          <input className="input tm-date" type="date" value={first} onChange={e => setFirst(e.target.value)} aria-label="First day" />
+          <input className="input tm-date" type="time" value={firstTime} onChange={e => setFirstTime(e.target.value)}
+                 aria-label="Start time" title="Empty = from the start of the day" />
+        </div>
         <span className="tm-to">to</span>
-        <input className="input tm-date" type="date" value={last} onChange={e => setLast(e.target.value)} aria-label="Last business day" />
+        <div className="tm-when">
+          <input className="input tm-date" type="date" value={last} onChange={e => setLast(e.target.value)} aria-label="Last day" />
+          <input className="input tm-date" type="time" value={lastTime} onChange={e => setLastTime(e.target.value)}
+                 aria-label="End time" title="Empty = to the end of the day" />
+        </div>
         <select className="input filter-select" value={level} onChange={e => setLevel(e.target.value)}>
           <option value="store">Store view (stops at M- products)</option>
           <option value="commissary">Commissary view (breaks M- products down)</option>
         </select>
         <button className="btn btn-primary" onClick={run} disabled={busy}>{busy ? 'Running…' : 'Run'}</button>
       </div>
-      <p className="tm-hint">Days the food was made (Toast's estimated fulfillment time, not the business date), so catering counts on the day it goes out. To match a count window, start the day after the first count.</p>
+      <p className="tm-hint">By when the food was made (Toast's estimated fulfillment time, not the business date), so catering counts when it goes out. Times are optional: empty means the whole day; the end time is not included. To match a count window, start the day after the first count.</p>
       {error && <div className="alert alert-error">{error}</div>}
 
       {data && (

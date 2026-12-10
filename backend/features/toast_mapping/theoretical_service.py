@@ -10,7 +10,8 @@
 # date. A catering order placed Monday for Friday counts on Friday.
 # "business_date" in a selection is that day.
 #
-#   iter_sales(conn, stores, first_day, last_day, dining_options=None, stats=None, workers=1)
+#   iter_sales(conn, stores, first_day, last_day, dining_options=None, stats=None, workers=1,
+#              first_time=None, last_time=None)   times 'HH:MM', local; none = whole days
 #                                        -> one batch of [selection] per store, read on the
 #                                           sales server through dblink, one store at a time;
 #                                           stats gets the seconds spent. SalesReadError if
@@ -87,6 +88,7 @@ GUID_RE = re.compile(r'^[0-9A-Za-z-]{1,64}$')
 # finds a store's orders by that time range (one store, one week: 0.4 s cold).
 STORE_TZ = os.environ.get('STORE_TIMEZONE', 'America/New_York')
 _TZ_RE = re.compile(r'^[A-Za-z_]+(/[A-Za-z0-9_+-]+)*$')
+_TIME_RE = re.compile(r'^\d{4}-\d{2}-\d{2}T([01]\d|2[0-3]):[0-5]\d$')
 
 # The sales server is shared with the ETL and other tools and has few free connection
 # slots (2026-12-09: ~35 of ~40 in use). Each store read opens one connection there, so
@@ -151,7 +153,8 @@ SELECT * FROM dblink(:srv, :sql) AS t(
 """
 
 
-def _remote_sql(store, d1, d2, dining_options):
+def _remote_sql(store, t1, t2, dining_options):
+    """t1, t2: local times 'YYYY-MM-DDTHH:MM' (from t1, up to but not including t2)."""
     for g in [store, *(dining_options or [])]:
         if not GUID_RE.match(g):
             raise SalesReadError(f'Not a Toast GUID: {g!r}')
@@ -160,14 +163,25 @@ def _remote_sql(store, d1, d2, dining_options):
     dos = ''
     if dining_options:
         dos = '\n          AND dining_option_guid IN (' + ', '.join(f"'{g}'" for g in dining_options) + ')'
-    t1 = day_from_int(int(d1)).isoformat()                          # local midnight, first day
-    t2 = (day_from_int(int(d2)) + timedelta(days=1)).isoformat()   # local midnight after the last
-    return _REMOTE_SQL.format(store=store, d1=int(d1), d2=int(d2), t1=t1, t2=t2, dos=dos, tz=STORE_TZ)
+    for t in (t1, t2):
+        if not _TIME_RE.match(t):
+            raise SalesReadError(f'Not a local time: {t!r}')
+    return _REMOTE_SQL.format(store=store, t1=t1, t2=t2, dos=dos, tz=STORE_TZ)
 
 
-def _read_store(conn, store, d1, d2, dining_options):
+def time_range(first_day, last_day, first_time=None, last_time=None):
+    """(t1, t2) for the sales query. Whole days when no times: first_day 00:00 up to the
+    midnight after last_day. first_time 'HH:MM' starts later on the first day; last_time
+    'HH:MM' stops at that time on the last day (orders before it)."""
+    t1 = f"{first_day.isoformat()}T{first_time or '00:00'}"
+    t2 = f"{last_day.isoformat()}T{last_time}" if last_time else \
+        f"{(last_day + timedelta(days=1)).isoformat()}T00:00"
+    return t1, t2
+
+
+def _read_store(conn, store, t1, t2, dining_options):
     """(store, [selection], seconds) for one store's period: one query on the sales server."""
-    sql = _remote_sql(store, d1, d2, dining_options)
+    sql = _remote_sql(store, t1, t2, dining_options)
     if not _sales_slots.acquire(timeout=SALES_WAIT_SECONDS):
         raise SalesReadError('The sales database is busy with another report. Try again in a minute.')
     t = time.perf_counter()
@@ -196,12 +210,13 @@ def _read_store(conn, store, d1, d2, dining_options):
     return store, batch, time.perf_counter() - t
 
 
-def _read_store_own_conn(engine, store, d1, d2, dining_options):
+def _read_store_own_conn(engine, store, t1, t2, dining_options):
     with engine.connect() as c:
-        return _read_store(c, store, d1, d2, dining_options)
+        return _read_store(c, store, t1, t2, dining_options)
 
 
-def iter_sales(conn, stores, first_day, last_day, dining_options=None, stats=None, workers=SALES_WORKERS):
+def iter_sales(conn, stores, first_day, last_day, dining_options=None, stats=None, workers=SALES_WORKERS,
+               first_time=None, last_time=None):
     """The selections of the good orders / checks of these stores and business days, one
     batch per store (whole orders, so a sold item never spans two batches; only `workers`
     stores are held in memory at a time). Voided lines are included: their whole subtree
@@ -210,7 +225,7 @@ def iter_sales(conn, stores, first_day, last_day, dining_options=None, stats=Non
     connection. Raises SalesReadError when the sales cannot be read."""
     stores = [str(s) for s in stores]
     dos = [str(d) for d in dining_options] if dining_options else None
-    d1, d2 = int_day(first_day), int_day(last_day)
+    t1, t2 = time_range(first_day, last_day, first_time, last_time)
     st = stats if stats is not None else {}
     for k in ('read_s', 'slowest_store_s', 'lines', 'stores'):
         st.setdefault(k, 0)
@@ -224,7 +239,7 @@ def iter_sales(conn, stores, first_day, last_day, dining_options=None, stats=Non
     if st['workers'] == 1:
         for s in stores:
             t = time.perf_counter()
-            _, batch, store_s = _read_store(conn, s, d1, d2, dos)
+            _, batch, store_s = _read_store(conn, s, t1, t2, dos)
             st['read_s'] += time.perf_counter() - t
             record(store_s, batch)
             yield batch
@@ -238,7 +253,7 @@ def iter_sales(conn, stores, first_day, last_day, dining_options=None, stats=Non
         def submit_next():
             s = next(todo, None)
             if s is not None:
-                pending.add(ex.submit(_read_store_own_conn, engine, s, d1, d2, dos))
+                pending.add(ex.submit(_read_store_own_conn, engine, s, t1, t2, dos))
 
         for _ in range(st['workers']):
             submit_next()
@@ -473,8 +488,11 @@ class Catalog:
             q = base * mult
             if level == 'commissary' and pid in self.makes and self.makes[pid] not in stack:
                 rid = self.makes[pid]
-                return self.explode_recipe(rid, q, self.products[pid]['base_unit_id'], day, level,
-                                           product_id=pid, _stack=stack + ()) if q else []
+                if not q:
+                    return []
+                out = self.explode_recipe(rid, q, self.products[pid]['base_unit_id'], day, level,
+                                          product_id=pid, _stack=stack)
+                return [(p2, q2, path + pp, pr) for p2, q2, pp, pr in out]
             return [(pid, q, path, None)]
         if ln['sub_id']:
             sub = ln['sub_id']
@@ -537,13 +555,13 @@ class Translation:
             tree = defaultdict(float)
             tree_parts = []          # (pid, amount, via label)
             root_label = label(root)
-            stack = [(root, None)]
+            stack = [(root, None, (root_label,))]
             while stack:
-                s, parent = stack.pop()
+                s, parent, chain = stack.pop()     # chain: item > option > ... > this selection
                 if s['voided']:
                     continue                       # voided: nothing under it either
                 for k in kids.get(s['selection_guid'], ()):
-                    stack.append((k, s))
+                    stack.append((k, s, chain + (label(k),)))
                 if s['selection_type'] in SKIP_TYPES or not s['item_guid']:
                     skipped[s['selection_type'] or 'no item'] += s['quantity']
                     continue
@@ -570,7 +588,7 @@ class Translation:
                     continue
                 seen = set()
                 for ln in rule['lines']:
-                    for pid, q, path, prob in cat.explode_line(ln, s['quantity'], day, level, (label(s),)):
+                    for pid, q, path, prob in cat.explode_line(ln, s['quantity'], day, level, chain):
                         if prob:
                             if prob not in seen:
                                 seen.add(prob)

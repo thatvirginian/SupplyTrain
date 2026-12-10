@@ -14,6 +14,7 @@
 .tm-timing { color: var(--text-muted); font-size: 0.8rem; margin: -4px 0 10px; }
 .tm-date { width: 150px; }
 .tm-to { color: var(--text-muted); }
+.tm-when { display: flex; flex-direction: column; gap: 4px; }
 .tm-hint { color: var(--text-muted); font-size: 0.85rem; margin: 4px 0 12px; }
 .tm-muted { color: var(--text-muted); font-size: 0.85rem; }
 .tm-num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
