@@ -3,7 +3,12 @@
 # =============================================================================
 # The translator: things sold -> mapping rules -> recipes -> product amounts.
 # Calculated LIVE every time (nothing is stored). Input is either Toast sales
-# (stores + business dates) or a hand-built order ("what would I need").
+# (stores + days) or a hand-built order ("what would I need").
+#
+# Which day a sale counts on: the day the order was made, which is the local
+# date (STORE_TZ) of Toast's estimated_fulfillment_date, never its business
+# date. A catering order placed Monday for Friday counts on Friday.
+# "business_date" in a selection is that day.
 #
 #   iter_sales(conn, stores, first_day, last_day, dining_options=None, stats=None, workers=1)
 #                                        -> one batch of [selection] per store, read on the
@@ -57,12 +62,13 @@
 # choice that was not picked). Each clamp is counted in the result.
 # =============================================================================
 
+import os
 import re
 import threading
 import time
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from collections import defaultdict
-from datetime import date
+from datetime import date, timedelta
 
 from sqlalchemy import text
 
@@ -73,6 +79,14 @@ SALES_SERVER = 'toast_order_data'   # the foreign server; dblink uses its login
 SALES_WORKERS = 1                   # stores read at the same time (tested 2026-12-09: 4 at a
                                     # time was no faster; the sales server's disk is the limit)
 GUID_RE = re.compile(r'^[0-9A-Za-z-]{1,64}$')
+
+# The day of a sale = local date (STORE_TZ) of estimated_fulfillment_date: when the
+# order was made, so catering placed ahead counts on the day it goes out. Every order
+# has one (checked 2026-12-10: 77,407 of 77,407 in November). business_date is NOT
+# used. The sales server's index (estimated_fulfillment_date, location_id, deleted)
+# finds a store's orders by that time range (one store, one week: 0.4 s cold).
+STORE_TZ = os.environ.get('STORE_TIMEZONE', 'America/New_York')
+_TZ_RE = re.compile(r'^[A-Za-z_]+(/[A-Za-z0-9_+-]+)*$')
 
 # The sales server is shared with the ETL and other tools and has few free connection
 # slots (2026-12-09: ~35 of ~40 in use). Each store read opens one connection there, so
@@ -106,9 +120,11 @@ class SalesReadError(Exception):
 # Values are put in as text, so they are checked first (GUID_RE, integers).
 _REMOTE_SQL = """
 WITH o AS MATERIALIZED (
-    SELECT order_guid, business_date
+    SELECT order_guid, to_char(estimated_fulfillment_date AT TIME ZONE '{tz}', 'YYYYMMDD')::int AS business_date
     FROM orders_head
-    WHERE location_id = '{store}' AND business_date BETWEEN {d1} AND {d2}
+    WHERE estimated_fulfillment_date >= ('{t1}'::timestamp AT TIME ZONE '{tz}')
+      AND estimated_fulfillment_date <  ('{t2}'::timestamp AT TIME ZONE '{tz}')
+      AND location_id = '{store}'
       AND voided IS NOT TRUE AND deleted IS NOT TRUE AND created_in_test_mode IS NOT TRUE{dos}
 ), l AS MATERIALIZED (
     SELECT s.selection_guid, s.parent_guid, s.check_guid, s.depth, s.item_guid, s.item_group_guid,
@@ -139,10 +155,14 @@ def _remote_sql(store, d1, d2, dining_options):
     for g in [store, *(dining_options or [])]:
         if not GUID_RE.match(g):
             raise SalesReadError(f'Not a Toast GUID: {g!r}')
+    if not _TZ_RE.match(STORE_TZ):
+        raise SalesReadError(f'STORE_TIMEZONE is not a time zone name: {STORE_TZ!r}')
     dos = ''
     if dining_options:
-        dos = '\n      AND dining_option_guid IN (' + ', '.join(f"'{g}'" for g in dining_options) + ')'
-    return _REMOTE_SQL.format(store=store, d1=int(d1), d2=int(d2), dos=dos)
+        dos = '\n          AND dining_option_guid IN (' + ', '.join(f"'{g}'" for g in dining_options) + ')'
+    t1 = day_from_int(int(d1)).isoformat()                          # local midnight, first day
+    t2 = (day_from_int(int(d2)) + timedelta(days=1)).isoformat()   # local midnight after the last
+    return _REMOTE_SQL.format(store=store, d1=int(d1), d2=int(d2), t1=t1, t2=t2, dos=dos, tz=STORE_TZ)
 
 
 def _read_store(conn, store, d1, d2, dining_options):

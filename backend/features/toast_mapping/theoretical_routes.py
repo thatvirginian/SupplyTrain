@@ -7,7 +7,8 @@
 # POST /api/theoretical/run  body:
 #   {"source": "sales",                         Toast sales
 #    "stores": ["<store guid>", ...] | "all",
-#    "first_day": "2026-11-30", "last_day": "2026-12-03",   business dates
+#    "first_day": "2026-11-30", "last_day": "2026-12-03",   days the orders were made
+#                                               (estimated fulfillment time, store time zone)
 #    "dining_options": ["<guid>", ...],         optional
 #    "level": "store" | "commissary",           default store
 #    "use_drafts": false,                       true = recipe drafts instead of published

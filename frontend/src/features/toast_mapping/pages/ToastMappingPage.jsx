@@ -183,7 +183,7 @@ function TheoreticalTab() {
         </select>
         <button className="btn btn-primary" onClick={run} disabled={busy}>{busy ? 'Running…' : 'Run'}</button>
       </div>
-      <p className="tm-hint">Business days. To match a count window, start the day after the first count.</p>
+      <p className="tm-hint">Days the food was made (Toast's estimated fulfillment time, not the business date), so catering counts on the day it goes out. To match a count window, start the day after the first count.</p>
       {error && <div className="alert alert-error">{error}</div>}
 
       {data && (
