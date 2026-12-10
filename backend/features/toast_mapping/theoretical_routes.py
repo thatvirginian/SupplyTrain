@@ -19,7 +19,9 @@
 #               "options": [{"guid", "option_group_guid", "quantity", "options": [...]}]}],
 #    "level": ..., "use_drafts": ...}
 #
-# Answer: products (base quantity + base unit, where they were used), unmapped
+# Answer: products (base quantity + base unit, and the same in the unit the
+# store counts / orders it in: qty + unit, see add_display_units; where they
+# were used), unmapped
 # (sold with no rule, most sold first), problems (lines that could not be used:
 # no conversion, product missing ...), coverage (% of items / options sold that
 # have a rule), the safety-floor count, and timing (seconds per step: reading
@@ -149,9 +151,52 @@ def run_theoretical():
     res = tr.result()
     tr_s += time.perf_counter() - t
     res['period'] = period
+    one_store = period.get('stores')[0] if period.get('stores') and len(period['stores']) == 1 else None
+    with get_engine().connect() as conn:
+        add_display_units(conn, cat, res['products'], one_store)
     res['timing'] = timing_summary(stats, tr_s, time.perf_counter() - t0)
     res['seconds'] = res['timing']['total_s']
     return jsonify(res)
+
+
+def add_display_units(conn, cat, products, location_id=None):
+    """Give each product its amounts in the unit the store works in, the same rule
+    as the Usage and Inventory pages: the product's inventory unit if set, else the
+    store's own vendor item's order unit (one store only), else the active vendor
+    item's order unit, else the base unit. A unit with no conversion to the base
+    falls back to the base. Adds qty, unit, unit_source and to_unit (base x to_unit
+    = qty), and converts used_in / via amounts the same way."""
+    if not products:
+        return
+    rows = conn.execute(text("""
+        SELECT p.id,
+               p.inventory_unit_id, lvi_vi.order_unit_id AS store_unit_id, vi.order_unit_id AS vendor_unit_id
+        FROM products p
+        LEFT JOIN location_vendor_items lvi
+               ON lvi.product_id = p.id AND lvi.location_id = :loc AND lvi.active
+        LEFT JOIN vendor_items lvi_vi ON lvi_vi.id = lvi.vendor_item_id
+        LEFT JOIN vendor_items vi     ON vi.product_id = p.id AND vi.active
+        WHERE p.id = ANY(:pids)
+    """), {'loc': location_id, 'pids': [p['product_id'] for p in products]}).mappings().all()
+    pick = {}
+    for r in rows:
+        for uid, src in ((r['inventory_unit_id'], 'product setting'), (r['store_unit_id'], 'store order unit'),
+                         (r['vendor_unit_id'], 'order unit')):
+            if uid:
+                pick.setdefault(r['id'], (uid, src))
+                break
+    for p in products:
+        uid, src = pick.get(p['product_id'], (None, None))
+        f = cat.factor(uid, p['base_unit_id'], p['product_id']) if uid else None   # 1 unit = f base
+        if not f:
+            uid, src, f = p['base_unit_id'], 'base unit', 1.0
+        to_unit = 1.0 / f
+        p.update(qty=round(p['base_qty'] * to_unit, 4), unit=cat.unit_name(uid), unit_source=src,
+                 to_unit=to_unit)
+        for u in p['used_in']:
+            u['qty'] = round(u['amount'] * to_unit, 4)
+        for v in p['via']:
+            v['qty'] = round(v['amount'] * to_unit, 4)
 
 
 @bp.route('/theoretical/dining-options', methods=['GET'])

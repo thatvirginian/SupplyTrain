@@ -210,8 +210,13 @@ function TheoreticalTab() {
                         <span className="tm-caret">{open === p.product_id ? '▾' : '▸'}</span>{p.name}
                         {p.made_by_recipe_id && level === 'store' && <span className="badge badge-neutral tm-badge">commissary</span>}
                       </td>
-                      <td className="tm-num">{num(p.base_qty)}</td>
-                      <td>{p.base_unit}</td>
+                      <td className="tm-num">{num(p.qty ?? p.base_qty)}</td>
+                      <td title={p.unit_source ? `Unit: ${p.unit_source}` : undefined}>
+                        {p.unit ?? p.base_unit}
+                        {p.unit && p.unit !== p.base_unit && (
+                          <span className="tm-muted"> · {num(p.base_qty)} {p.base_unit}</span>
+                        )}
+                      </td>
                     </tr>
                     {open === p.product_id && (
                       <tr className="tm-detail"><td colSpan={3}>
@@ -221,7 +226,7 @@ function TheoreticalTab() {
                             {p.used_in.slice(0, 25).map(u => (
                               <div key={u.item} className="tm-line">
                                 <span>{u.item} <span className="tm-muted">× {num(u.sold, 0)}</span></span>
-                                <span className="tm-num">{num(u.amount)}</span>
+                                <span className="tm-num">{num(u.qty ?? u.amount)}</span>
                               </div>
                             ))}
                           </div>
@@ -229,7 +234,7 @@ function TheoreticalTab() {
                             <div className="tm-detail-title">Through</div>
                             {p.via.slice(0, 25).map(v => (
                               <div key={v.via} className="tm-line">
-                                <span>{v.via}</span><span className="tm-num">{num(v.amount)}</span>
+                                <span>{v.via}</span><span className="tm-num">{num(v.qty ?? v.amount)}</span>
                               </div>
                             ))}
                           </div>
