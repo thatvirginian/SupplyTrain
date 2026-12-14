@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import { formatDateShort } from '../../../core/utils/dateUtils.js'
 import axios from 'axios'
 import { useAuth } from '../../../core/auth/AuthContext.js'
-import { orderReasonLabel } from '../orderConstants.js'
+import { orderReasonLabel, ORDER_STATUSES, orderStatusBadge, orderStatusLabel } from '../orderConstants.js'
 import '../../../core/styles/shared-ui.css'
 import '../../../core/styles/order-and-print.css'
 
@@ -14,14 +14,6 @@ const localDate = (n = 0) => {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
 }
 
-const STATUS_BADGE = {
-  open:       'badge-warning',
-  accepted:   'badge-info',
-  submitted:  'badge-info',
-  shipped:    'badge-info',
-  fulfilled:  'badge-success',
-  cancelled:  'badge-error',
-}
 
 export default function PurchaseOrderHistoryPage() {
   const navigate = useNavigate()
@@ -126,11 +118,7 @@ export default function PurchaseOrderHistoryPage() {
         <select className="input filter-select" value={status}
           onChange={e => setStatus(e.target.value)}>
           <option value="">All Statuses</option>
-          <option value="open">Open</option>
-          <option value="accepted">Accepted</option>
-          <option value="shipped">Shipped</option>
-          <option value="fulfilled">Fulfilled</option>
-          <option value="cancelled">Cancelled</option>
+          {ORDER_STATUSES.map(st => <option key={st.value} value={st.value}>{st.label}</option>)}
         </select>
 
         <select className="input filter-select" value={isComm}
@@ -222,8 +210,8 @@ export default function PurchaseOrderHistoryPage() {
                       {o.line_item_count} items
                     </td>
                     <td>
-                      <span className={`badge ${STATUS_BADGE[o.status]}`}>
-                        {o.status.charAt(0).toUpperCase() + o.status.slice(1)}
+                      <span className={`badge ${orderStatusBadge(o.status)}`}>
+                        {orderStatusLabel(o.status)}
                       </span>
                     </td>
                     <td style={{ color: 'var(--text-muted)' }}>→</td>

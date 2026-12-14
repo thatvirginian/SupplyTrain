@@ -1,0 +1,291 @@
+// =============================================================================
+// features/purchase_orders/pages/PickOrderPage.jsx   (/orders/:id/pick)
+// =============================================================================
+// Picking a commissary order, several pickers at once (backend order_pick_routes.py).
+//   • Each picker CLAIMS a section; only they mark its lines.
+//   • Marking a line = the amount actually picked (less = short). ✓ = all of it.
+//   • SAVE releases the section with its marks kept; COMPLETE needs every line
+//     marked. The last section completed makes the order Picked.
+//   • Once picked, whoever takes it out ships it with their PIN.
+// Nothing polls: the screen loads on open, after each action, and on Refresh.
+// Who is acting = the person signed in by PIN on this device (top bar).
+// =============================================================================
+import { useState, useEffect, useCallback } from 'react'
+import { useParams, useNavigate } from 'react-router-dom'
+import axios from 'axios'
+import { NumericInput } from '../../../core/components/NumericInput.jsx'
+import { useOperator } from '../../../core/operators/OperatorContext.jsx'
+import { formatDate } from '../../../core/utils/dateUtils.js'
+import { orderStatusBadge, orderStatusLabel, orderReasonLabel } from '../orderConstants.js'
+import '../../../core/styles/shared-ui.css'
+import './PickOrderPage.css'
+
+const apiError = (e, fallback) => e?.response?.data?.error || fallback
+const num      = (v) => (v === null || v === undefined || v === '' ? null : parseFloat(v))
+const fmt      = (v) => { const n = num(v); return n === null ? '' : String(+n.toFixed(4)) }
+const asked    = (i) => num(i.original_quantity ?? i.order_quantity)
+const timeOf   = (ts) => ts ? new Date(ts).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : ''
+
+export default function PickOrderPage() {
+  const { id }   = useParams()
+  const navigate = useNavigate()
+  const { shared, openSignIn } = useOperator()
+
+  const [data,     setData]     = useState(null)
+  const [error,    setError]    = useState(null)      // load error
+  const [msg,      setMsg]      = useState(null)      // {kind, text}
+  const [busy,     setBusy]     = useState(null)      // what is being sent
+  const [open,     setOpen]     = useState({})        // section id -> expanded
+  const [drafts,   setDrafts]   = useState({})        // item id -> typed amount
+  const [savingIt, setSavingIt] = useState({})        // item id -> true
+
+  const load = useCallback(async () => {
+    try {
+      const res = await axios.get(`/api/purchase-orders/${id}/pick`)
+      setData(res.data)
+      setError(null)
+      // keep my own section open
+      setOpen(prev => {
+        const next = { ...prev }
+        for (const s of res.data.sections) if (s.state === 'mine' && next[s.id] === undefined) next[s.id] = true
+        return next
+      })
+    } catch (e) {
+      setError(apiError(e, 'Could not load the order.'))
+    }
+  }, [id])
+
+  useEffect(() => { load() }, [load])
+
+  // A section action, then reload. 409 = someone else got there first.
+  const act = async (key, fn, okText) => {
+    setBusy(key); setMsg(null)
+    try {
+      await fn()
+      if (okText) setMsg({ kind: 'success', text: okText })
+      return true
+    } catch (e) {
+      setMsg({ kind: 'error', text: apiError(e, 'That did not go through.') })
+      return false
+    } finally {
+      setBusy(null)
+      load()
+    }
+  }
+
+  const sectionUrl = (s, what) => `/api/purchase-orders/${id}/sections/${s.id}/${what}`
+  const claim    = (s) => act(`claim-${s.id}`, () => axios.post(sectionUrl(s, 'claim')))
+                          .then(ok => ok && setOpen(o => ({ ...o, [s.id]: true })))
+  const save     = (s) => act(`release-${s.id}`, () => axios.post(sectionUrl(s, 'release')),
+                          `${s.name} saved and released. Anyone can pick up the rest.`)
+  const release  = (s) => {
+    if (!confirm(`Release ${s.name} from ${s.claimed_by}? Their marks stay.`)) return
+    act(`release-${s.id}`, () => axios.post(sectionUrl(s, 'release')), `${s.name} released.`)
+  }
+  const complete = (s) => act(`complete-${s.id}`, () => axios.post(sectionUrl(s, 'complete')),
+                          `${s.name} complete.`)
+  const reopen   = (s) => {
+    if (!confirm(`Reopen ${s.name}? It will need to be completed again.`)) return
+    act(`reopen-${s.id}`, () => axios.post(sectionUrl(s, 'reopen')), `${s.name} reopened.`)
+  }
+
+  const ship = async () => {
+    if (shared) {
+      // Whoever takes it out signs in with their PIN (may be someone else)
+      try { await openSignIn() } catch { return }
+    }
+    if (!confirm('Mark this order shipped?')) return
+    act('ship', () => axios.post(`/api/purchase-orders/${id}/ship`), null)
+      .then(ok => ok && navigate(`/orders/${id}`))
+  }
+
+  // Mark one line: amount picked (null clears)
+  const mark = async (item, value) => {
+    const v = value === '' || value === null ? null : parseFloat(value)
+    if (v !== null && (isNaN(v) || v < 0)) return
+    setSavingIt(p => ({ ...p, [item.id]: true })); setMsg(null)
+    try {
+      const res = await axios.put(`/api/purchase-order-items/${item.id}/pick`, { picked_quantity: v })
+      setData(d => ({ ...d, items: d.items.map(i => i.id !== item.id ? i : {
+        ...i,
+        order_quantity:    res.data.order_quantity,
+        original_quantity: i.original_quantity ?? (v !== null && v !== num(i.order_quantity) ? i.order_quantity : i.original_quantity),
+        is_short:          res.data.is_short,
+        picked_by:         res.data.picked_by,
+        picked_at:         v === null ? null : new Date().toISOString(),
+      }) }))
+      setDrafts(p => { const n = { ...p }; delete n[item.id]; return n })
+    } catch (e) {
+      setMsg({ kind: 'error', text: `${item.product_name}: ${apiError(e, 'not saved')}` })
+      if (e?.response?.status === 409) load()
+    } finally {
+      setSavingIt(p => { const n = { ...p }; delete n[item.id]; return n })
+    }
+  }
+
+  if (error) return (
+    <div className="page"><div className="alert alert-error">{error}</div>
+      <button className="btn btn-secondary" onClick={() => navigate(`/orders/${id}`)}>← Back to order</button></div>
+  )
+  if (!data) return <div className="spinner">Loading…</div>
+
+  const { order, sections, items, can_manage, claim_idle_minutes } = data
+  const itemsOf    = (s) => items.filter(i => i.comm_section_id === s.id)
+  const doneCount  = sections.filter(s => s.state === 'complete').length
+  const markedAll  = items.filter(i => i.picked_at).length
+  const canPick    = ['accepted', 'picking'].includes(order.status)
+  const isPicked   = order.status === 'picked'
+
+  const stateChip = (s) => {
+    if (s.state === 'complete') return <span className="pick-chip pick-chip-done">Complete · {s.completed_by} {timeOf(s.completed_at)}</span>
+    if (s.state === 'mine')     return <span className="pick-chip pick-chip-mine">Yours</span>
+    if (s.state === 'held')     return <span className="pick-chip pick-chip-held">{s.claimed_by} has it · since {timeOf(s.claimed_at)}</span>
+    return <span className="pick-chip">Free</span>
+  }
+
+  const renderLine = (item, editable) => {
+    const a       = asked(item)
+    const marked  = !!item.picked_at
+    const draft   = drafts[item.id]
+    const value   = draft !== undefined ? draft : (marked ? fmt(item.order_quantity) : '')
+    return (
+      <div key={item.id} className={`pick-line ${marked ? 'is-marked' : ''} ${item.is_short ? 'is-short' : ''}`}>
+        <div className="pick-line-name">
+          <span className="pick-line-product">{item.product_name}</span>
+          <span className="pick-line-meta">
+            Asked {fmt(a)} {item.order_unit || ''}
+            {marked && <> · {item.is_short ? `short ${fmt(a - num(item.order_quantity))}` : 'picked'} by {item.picked_by}</>}
+            {savingIt[item.id] && ' · saving…'}
+          </span>
+        </div>
+        {editable ? (
+          <div className="pick-line-controls">
+            <NumericInput className="input pick-qty" placeholder={fmt(a)} value={value}
+              aria-label={`Amount picked of ${item.product_name}`}
+              onChange={e => setDrafts(p => ({ ...p, [item.id]: e.target.value }))}
+              onBlur={e => { if (draft !== undefined && e.target.value !== (marked ? fmt(item.order_quantity) : '')) mark(item, e.target.value) }}
+              onKeyDown={e => e.key === 'Enter' && e.target.blur()} />
+            <span className="pick-unit">{item.order_unit || ''}</span>
+            <button type="button" className={`btn btn-sm ${marked && !item.is_short ? 'btn-primary' : 'btn-secondary'} pick-all`}
+              title="Picked all of it" aria-label={`Picked all of ${item.product_name}`}
+              disabled={savingIt[item.id]} onClick={() => mark(item, a)}>✓ All</button>
+            {marked && (
+              <button type="button" className="btn btn-ghost btn-sm" title="Clear the mark"
+                aria-label={`Clear the mark on ${item.product_name}`}
+                disabled={savingIt[item.id]} onClick={() => mark(item, null)}>✕</button>
+            )}
+          </div>
+        ) : (
+          <div className="pick-line-readonly">
+            {marked ? <>{fmt(item.order_quantity)} {item.order_unit || ''}</> : <span className="pick-muted">not marked</span>}
+          </div>
+        )}
+      </div>
+    )
+  }
+
+  return (
+    <div className="page pick-page">
+      <div className="page-header">
+        <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
+          <button className="btn btn-ghost" onClick={() => navigate(`/orders/${id}`)}>← Order</button>
+          <div>
+            <h1 className="page-title">Pick: {order.location_name}</h1>
+            <p className="page-subtitle">
+              {order.vendor_name} · {order.order_type === 'unscheduled' ? 'Needed by' : 'ETA'} {order.expected_date ? formatDate(order.expected_date) : '—'}
+              {order.order_type === 'unscheduled' && <> · Unscheduled ({orderReasonLabel(order.reason)})</>}
+            </p>
+          </div>
+        </div>
+        <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', flexWrap: 'wrap' }}>
+          <span className={`badge ${orderStatusBadge(order.status)}`}>{orderStatusLabel(order.status)}</span>
+          <button className="btn btn-secondary" disabled={!!busy} onClick={load}>↻ Refresh</button>
+        </div>
+      </div>
+
+      {msg && (
+        <div className={`alert ${msg.kind === 'error' ? 'alert-error' : 'alert-success'} pick-msg`}>
+          <span>{msg.text}</span>
+          <button className="btn btn-ghost btn-sm" aria-label="Dismiss" onClick={() => setMsg(null)}>✕</button>
+        </div>
+      )}
+
+      <div className="card pick-progress">
+        <div className="pick-progress-text">
+          <b>{doneCount} of {sections.length}</b> sections complete · <b>{markedAll} of {items.length}</b> lines marked
+        </div>
+        <div className="pick-bar" role="img" aria-label={`${doneCount} of ${sections.length} sections complete`}>
+          <div className="pick-bar-fill" style={{ width: `${sections.length ? (doneCount / sections.length) * 100 : 0}%` }} />
+        </div>
+        {order.status === 'accepted' && <p className="pick-hint">Claim a section to start picking.</p>}
+        {canPick && <p className="pick-hint">A section nobody has touched for {claim_idle_minutes} minutes is free again; its marks stay.</p>}
+        {isPicked && (
+          <div className="pick-ready">
+            <span>Every section is complete. Ready to go out.</span>
+            <button className="btn btn-primary" disabled={!!busy} onClick={ship}>
+              {busy === 'ship' ? 'Shipping…' : 'Ship (enter PIN)'}
+            </button>
+          </div>
+        )}
+        {!canPick && !isPicked && <p className="pick-hint">This order is {orderStatusLabel(order.status).toLowerCase()}; there is nothing to pick.</p>}
+      </div>
+
+      <div className="pick-sections">
+        {sections.map(s => {
+          const lines    = itemsOf(s)
+          const expanded = !!open[s.id]
+          const mine     = s.state === 'mine'
+          return (
+            <div key={s.id} className={`card pick-section state-${s.state}`}>
+              <div className="pick-section-head">
+                <button type="button" className="pick-section-toggle" aria-expanded={expanded}
+                  onClick={() => setOpen(o => ({ ...o, [s.id]: !expanded }))}>
+                  <span className="pick-caret" aria-hidden="true">{expanded ? '▾' : '▸'}</span>
+                  <span className="pick-section-name">{s.name}</span>
+                  <span className="pick-section-count">
+                    {lines.filter(i => i.picked_at).length}/{lines.length} marked
+                    {lines.some(i => i.is_short) ? ` · ${lines.filter(i => i.is_short).length} short` : ''}
+                  </span>
+                </button>
+                <div className="pick-section-actions">
+                  {stateChip(s)}
+                  {canPick && s.state === 'free' && (
+                    <button className="btn btn-primary btn-sm" disabled={!!busy} onClick={() => claim(s)}>
+                      {busy === `claim-${s.id}` ? 'Claiming…' : 'Claim'}
+                    </button>
+                  )}
+                  {can_manage && s.state === 'held' && (
+                    <button className="btn btn-secondary btn-sm" disabled={!!busy} onClick={() => release(s)}>Release</button>
+                  )}
+                  {can_manage && s.state === 'complete' && ['picking', 'picked'].includes(order.status) && (
+                    <button className="btn btn-secondary btn-sm" disabled={!!busy} onClick={() => reopen(s)}>Reopen</button>
+                  )}
+                </div>
+              </div>
+
+              {expanded && (
+                <div className="pick-lines">
+                  {lines.map(i => renderLine(i, mine && order.status === 'picking'))}
+                  {mine && (
+                    <div className="pick-section-foot">
+                      {lines.some(i => !i.picked_at) && (
+                        <span className="pick-foot-hint">{lines.filter(i => !i.picked_at).length} left to mark</span>
+                      )}
+                      <button className="btn btn-secondary" disabled={!!busy} onClick={() => save(s)}>
+                        {busy === `release-${s.id}` ? 'Saving…' : 'Save & release'}
+                      </button>
+                      <button className="btn btn-primary" disabled={!!busy || lines.some(i => !i.picked_at)}
+                        onClick={() => complete(s)}>
+                        {busy === `complete-${s.id}` ? 'Completing…' : 'Complete section'}
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )
+        })}
+      </div>
+    </div>
+  )
+}

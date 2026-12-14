@@ -1,0 +1,484 @@
+# =============================================================================
+# backend/features/purchase_orders/order_pick_routes.py
+# =============================================================================
+# Picking a commissary order: several pickers at once, one section each.
+#
+#   accepted -> picking   the first section is claimed
+#   picking  -> picked    the last section is completed
+#   picked   -> shipped   POST /purchase-orders/<id>/ship (purchase_order_routes.py)
+#
+# A picker CLAIMS a section of the order (comm_order_sections, the order's own
+# copy of its commissary template's sections; lines with none go in "Other").
+# Only the holder marks its lines. SAVE releases it (marks kept) for anyone to
+# finish; COMPLETE needs every line marked, records who and when, and releases
+# it. The server checks only when someone acts: the first claim wins, the next
+# one is told who has it. Nothing is pushed to devices; screens reload on open,
+# after an action, or on Refresh.
+#
+# A claim with no pick for CLAIM_IDLE_MINUTES (the PIN session's idle time) is
+# free again; its marks stay. A commissary GM or admin can release a claim or
+# reopen a completed section.
+#
+# Who: the person signed in by PIN on this device (core/operators.signer_for);
+# a personal login signs as its email. The login decides what is allowed.
+#
+# Marking a line: the amount actually picked goes in order_quantity (what the
+# store and its receiving see), the store's amount stays in original_quantity,
+# is_short = picked less than asked. Clearing a mark puts the asked amount back.
+#
+# Endpoints in this file:
+#   GET   /api/purchase-orders/<po_id>/pick                       get_pick_view
+#   POST  /api/purchase-orders/<po_id>/sections/<sid>/claim       claim_section
+#   POST  /api/purchase-orders/<po_id>/sections/<sid>/release     release_section   (holder = Save; GM/admin = force)
+#   POST  /api/purchase-orders/<po_id>/sections/<sid>/complete    complete_section
+#   POST  /api/purchase-orders/<po_id>/sections/<sid>/reopen      reopen_section    (GM/admin)
+#   PUT   /api/purchase-order-items/<item_id>/pick                pick_item         {picked_quantity | null}
+# =============================================================================
+
+from flask import Blueprint, jsonify, request, g
+from sqlalchemy import text
+import logging
+
+from core.auth import ADMIN, COMM_GM, _has_role, comm_required, _get_user_location
+from core.database import get_engine
+from core.operators import (
+    IDLE_MINUTES, signer_for, record_signoff, OperatorRequired, operator_required_response,
+)
+from core.units import load_base_units, load_conversion_map, base_factor
+
+logger = logging.getLogger(__name__)
+
+bp = Blueprint('order_pick_routes', __name__, url_prefix='/api')
+
+CLAIM_IDLE_MINUTES = IDLE_MINUTES
+PICK_STATUSES      = ('accepted', 'picking', 'picked')
+
+
+class PickError(Exception):
+    def __init__(self, message, status=400, **extra):
+        super().__init__(message)
+        self.status = status
+        self.extra  = extra
+
+
+def _err(e):
+    return jsonify({'error': str(e), **e.extra}), e.status
+
+
+def _is_manager():
+    return _has_role(ADMIN, COMM_GM)
+
+
+# ── who ───────────────────────────────────────────────────────────────────────
+
+def _signer(conn):
+    """The person doing it, and the key that owns a claim (employee guid, else email)."""
+    s = signer_for(conn, _get_user_location(conn))
+    key = s['employee_guid'] or (s['login_email'] or s['name'] or '').strip().lower()
+    return s, key
+
+
+# ── order and sections ───────────────────────────────────────────────────────
+
+def _load_order(conn, po_id, lock=False):
+    po = conn.execute(text(f"""
+        SELECT id, location_id, status, is_commissary
+        FROM purchase_orders WHERE id = :id {'FOR UPDATE' if lock else ''}
+    """), {'id': po_id}).mappings().fetchone()
+    if not po:
+        raise PickError('Order not found', 404)
+    if not po['is_commissary']:
+        raise PickError('Only commissary orders are picked here')
+    return po
+
+
+def ensure_sections(conn, po_id):
+    """Lines with no section go in an "Other" section, so every line can be claimed."""
+    loose = conn.execute(text("""
+        SELECT COUNT(*) FROM purchase_order_items
+        WHERE purchase_order_id = :id AND comm_section_id IS NULL
+    """), {'id': po_id}).scalar()
+    if not loose:
+        return
+    other = conn.execute(text("""
+        SELECT id FROM comm_order_sections
+        WHERE purchase_order_id = :id AND LOWER(name) = 'other'
+        ORDER BY id LIMIT 1
+    """), {'id': po_id}).scalar()
+    if not other:
+        other = conn.execute(text("""
+            INSERT INTO comm_order_sections (purchase_order_id, name, sort_order)
+            VALUES (:id, 'Other',
+                    COALESCE((SELECT MAX(sort_order) FROM comm_order_sections WHERE purchase_order_id = :id), 0) + 1)
+            RETURNING id
+        """), {'id': po_id}).scalar()
+    conn.execute(text("""
+        UPDATE purchase_order_items SET comm_section_id = :sid
+        WHERE purchase_order_id = :id AND comm_section_id IS NULL
+    """), {'id': po_id, 'sid': other})
+
+
+def _load_section(conn, po_id, section_id):
+    sec = conn.execute(text("""
+        SELECT id, name, claimed_by, claimed_key, claimed_at, claim_seen_at,
+               completed_by, completed_at,
+               (claimed_key IS NOT NULL
+                AND claim_seen_at >= NOW() - make_interval(mins => :idle)) AS held
+        FROM comm_order_sections
+        WHERE id = :sid AND purchase_order_id = :po
+        FOR UPDATE
+    """), {'sid': section_id, 'po': po_id, 'idle': CLAIM_IDLE_MINUTES}).mappings().fetchone()
+    if not sec:
+        raise PickError('Section not found', 404)
+    return sec
+
+
+def set_order_pick_status(conn, po_id):
+    """picking <-> picked from the sections; never touches other statuses."""
+    left = conn.execute(text("""
+        SELECT COUNT(*) FROM comm_order_sections s
+        WHERE s.purchase_order_id = :id AND s.completed_at IS NULL
+          AND EXISTS (SELECT 1 FROM purchase_order_items i WHERE i.comm_section_id = s.id)
+    """), {'id': po_id}).scalar()
+    if left == 0:
+        conn.execute(text("""
+            UPDATE purchase_orders SET status = 'picked', picked_at = NOW(), updated_at = NOW()
+            WHERE id = :id AND status = 'picking'
+        """), {'id': po_id})
+    else:
+        conn.execute(text("""
+            UPDATE purchase_orders SET status = 'picking', picked_at = NULL, updated_at = NOW()
+            WHERE id = :id AND status = 'picked'
+        """), {'id': po_id})
+
+
+def clear_picking(conn, po_id):
+    """An order sent back to open / accepted: claims and completions go (line marks stay)."""
+    conn.execute(text("""
+        UPDATE comm_order_sections SET
+            claimed_by = NULL, claimed_key = NULL, claimed_at = NULL, claim_seen_at = NULL,
+            completed_by = NULL, completed_at = NULL
+        WHERE purchase_order_id = :id
+    """), {'id': po_id})
+    conn.execute(text("UPDATE purchase_orders SET picked_at = NULL WHERE id = :id"), {'id': po_id})
+
+
+def release_all_claims(conn, po_id):
+    conn.execute(text("""
+        UPDATE comm_order_sections SET
+            claimed_by = NULL, claimed_key = NULL, claimed_at = NULL, claim_seen_at = NULL
+        WHERE purchase_order_id = :id
+    """), {'id': po_id})
+
+
+# ── the view ─────────────────────────────────────────────────────────────────
+
+@bp.route('/purchase-orders/<int:po_id>/pick', methods=['GET'])
+@comm_required
+def get_pick_view(po_id):
+    """
+    The order for picking: its sections (free / held by someone / mine / complete,
+    with names and times) and every line with its mark. `me` = the claim key of
+    whoever is signed in here (null on a shared login with nobody signed in).
+    """
+    try:
+        with get_engine().begin() as conn:
+            po = _load_order(conn, po_id)
+            if po['status'] in PICK_STATUSES:
+                ensure_sections(conn, po_id)
+            try:
+                signer, me = _signer(conn)
+            except OperatorRequired:
+                signer, me = None, None
+
+            order = conn.execute(text("""
+                SELECT po.id, po.status, po.order_date, po.expected_date, po.order_type, po.reason,
+                       po.picked_at, po.shipped_at, po.shipped_by, po.notes,
+                       v.name AS vendor_name, l.location_name
+                FROM purchase_orders po
+                JOIN vendors v ON v.id = po.vendor_id
+                LEFT JOIN locations l ON l.store_guid::text = po.location_id
+                WHERE po.id = :id
+            """), {'id': po_id}).mappings().fetchone()
+
+            sections = conn.execute(text("""
+                SELECT s.id, s.name, s.sort_order,
+                       s.claimed_by, s.claimed_key, s.claimed_at, s.claim_seen_at,
+                       s.completed_by, s.completed_at,
+                       (s.claimed_key IS NOT NULL
+                        AND s.claim_seen_at >= NOW() - make_interval(mins => :idle)) AS held,
+                       COUNT(i.id)                  AS line_count,
+                       COUNT(i.picked_at)           AS picked_count,
+                       COUNT(*) FILTER (WHERE i.is_short) AS short_count
+                FROM comm_order_sections s
+                JOIN purchase_order_items i ON i.comm_section_id = s.id
+                WHERE s.purchase_order_id = :id
+                GROUP BY s.id
+                ORDER BY s.sort_order, s.name
+            """), {'id': po_id, 'idle': CLAIM_IDLE_MINUTES}).mappings().all()
+
+            items = conn.execute(text("""
+                SELECT i.id, i.product_id, i.product_name, i.comm_section_id,
+                       i.order_quantity, i.original_quantity, i.is_short,
+                       i.picked_by, i.picked_at, i.notes,
+                       u.name AS order_unit
+                FROM purchase_order_items i
+                LEFT JOIN units u ON u.id = i.order_unit_id
+                WHERE i.purchase_order_id = :id
+                ORDER BY i.product_name
+            """), {'id': po_id}).mappings().all()
+
+        out_sections = []
+        for s in sections:
+            s = dict(s)
+            if s['completed_at']:
+                s['state'] = 'complete'
+            elif s['held']:
+                s['state'] = 'mine' if (me and s['claimed_key'] == me) else 'held'
+            else:
+                s['state'] = 'free'
+            s.pop('claimed_key', None)
+            out_sections.append(s)
+        return jsonify({
+            'order':      dict(order),
+            'sections':   out_sections,
+            'items':      [dict(i) for i in items],
+            'signed_in':  signer['name'] if signer else None,
+            'can_manage': _is_manager(),
+            'claim_idle_minutes': CLAIM_IDLE_MINUTES,
+        })
+    except PickError as e:
+        return _err(e)
+    except Exception as e:
+        logger.error(f'get_pick_view: {e}')
+        return jsonify({'error': str(e)}), 500
+
+
+# ── claim / save / complete / reopen ─────────────────────────────────────────
+
+@bp.route('/purchase-orders/<int:po_id>/sections/<int:section_id>/claim', methods=['POST'])
+@comm_required
+def claim_section(po_id, section_id):
+    try:
+        with get_engine().begin() as conn:
+            po = _load_order(conn, po_id, lock=True)
+            if po['status'] not in ('accepted', 'picking'):
+                raise PickError(f'This order is {po["status"]}; sections can be claimed once it is accepted'
+                                if po['status'] == 'open' else f'This order is {po["status"]}')
+            signer, me = _signer(conn)
+            sec = _load_section(conn, po_id, section_id)
+            if sec['completed_at']:
+                raise PickError(f'{sec["name"]} is already complete (by {sec["completed_by"]})', 409)
+            if sec['held'] and sec['claimed_key'] != me:
+                raise PickError(f'{sec["claimed_by"]} has {sec["name"]}', 409, holder=sec['claimed_by'])
+            conn.execute(text("""
+                UPDATE comm_order_sections SET
+                    claimed_by = :name, claimed_key = :key,
+                    claimed_at = CASE WHEN claimed_key = :key AND claim_seen_at >= NOW() - make_interval(mins => :idle)
+                                      THEN claimed_at ELSE NOW() END,
+                    claim_seen_at = NOW()
+                WHERE id = :sid
+            """), {'name': signer['name'], 'key': me, 'sid': section_id, 'idle': CLAIM_IDLE_MINUTES})
+            conn.execute(text("""
+                UPDATE purchase_orders SET status = 'picking', updated_at = NOW()
+                WHERE id = :id AND status = 'accepted'
+            """), {'id': po_id})
+            record_signoff(conn, signer, 'purchase_order.claim_section', 'purchase_order', po_id,
+                           _get_user_location(conn), line_id=section_id, note=sec['name'])
+        return jsonify({'status': 'ok', 'claimed_by': signer['name']})
+    except OperatorRequired:
+        return operator_required_response()
+    except PickError as e:
+        return _err(e)
+    except Exception as e:
+        logger.error(f'claim_section: {e}')
+        return jsonify({'error': str(e)}), 500
+
+
+@bp.route('/purchase-orders/<int:po_id>/sections/<int:section_id>/release', methods=['POST'])
+@comm_required
+def release_section(po_id, section_id):
+    """The holder's Save (marks kept, section free for anyone), or a GM/admin freeing it."""
+    try:
+        with get_engine().begin() as conn:
+            _load_order(conn, po_id, lock=True)
+            signer, me = _signer(conn)
+            sec = _load_section(conn, po_id, section_id)
+            if not sec['claimed_key']:
+                return jsonify({'status': 'ok'})            # already free
+            mine = sec['claimed_key'] == me
+            if not mine and sec['held'] and not _is_manager():
+                raise PickError(f'{sec["claimed_by"]} has {sec["name"]}; only they or a commissary GM can release it', 403)
+            conn.execute(text("""
+                UPDATE comm_order_sections SET
+                    claimed_by = NULL, claimed_key = NULL, claimed_at = NULL, claim_seen_at = NULL
+                WHERE id = :sid
+            """), {'sid': section_id})
+            if not mine:
+                record_signoff(conn, signer, 'purchase_order.release_section', 'purchase_order', po_id,
+                               _get_user_location(conn), line_id=section_id,
+                               note=f'{sec["name"]} (held by {sec["claimed_by"]})')
+        return jsonify({'status': 'ok'})
+    except OperatorRequired:
+        return operator_required_response()
+    except PickError as e:
+        return _err(e)
+    except Exception as e:
+        logger.error(f'release_section: {e}')
+        return jsonify({'error': str(e)}), 500
+
+
+@bp.route('/purchase-orders/<int:po_id>/sections/<int:section_id>/complete', methods=['POST'])
+@comm_required
+def complete_section(po_id, section_id):
+    """Every line marked -> complete (who, when), released; the last one makes the order picked."""
+    try:
+        with get_engine().begin() as conn:
+            po = _load_order(conn, po_id, lock=True)
+            if po['status'] != 'picking':
+                raise PickError(f'This order is {po["status"]}')
+            signer, me = _signer(conn)
+            sec = _load_section(conn, po_id, section_id)
+            if sec['completed_at']:
+                return jsonify({'status': 'ok'})
+            if sec['claimed_key'] != me:
+                raise PickError(f'Claim {sec["name"]} first' if not sec['held']
+                                else f'{sec["claimed_by"]} has {sec["name"]}', 409)
+            left = conn.execute(text("""
+                SELECT product_name FROM purchase_order_items
+                WHERE comm_section_id = :sid AND picked_at IS NULL
+                ORDER BY product_name
+            """), {'sid': section_id}).scalars().all()
+            if left:
+                raise PickError(f'{len(left)} line{"" if len(left) == 1 else "s"} not marked yet: '
+                                + ', '.join(left[:5]) + ('…' if len(left) > 5 else ''), 400, unmarked=left)
+            conn.execute(text("""
+                UPDATE comm_order_sections SET
+                    completed_by = :name, completed_at = NOW(),
+                    claimed_by = NULL, claimed_key = NULL, claimed_at = NULL, claim_seen_at = NULL
+                WHERE id = :sid
+            """), {'name': signer['name'], 'sid': section_id})
+            set_order_pick_status(conn, po_id)
+            record_signoff(conn, signer, 'purchase_order.complete_section', 'purchase_order', po_id,
+                           _get_user_location(conn), line_id=section_id, note=sec['name'])
+            status = conn.execute(text("SELECT status FROM purchase_orders WHERE id = :id"),
+                                  {'id': po_id}).scalar()
+        return jsonify({'status': 'ok', 'order_status': status})
+    except OperatorRequired:
+        return operator_required_response()
+    except PickError as e:
+        return _err(e)
+    except Exception as e:
+        logger.error(f'complete_section: {e}')
+        return jsonify({'error': str(e)}), 500
+
+
+@bp.route('/purchase-orders/<int:po_id>/sections/<int:section_id>/reopen', methods=['POST'])
+@comm_required
+def reopen_section(po_id, section_id):
+    """GM/admin: a completed section back to open (marks kept); a picked order back to picking."""
+    if not _is_manager():
+        return jsonify({'error': 'Only a commissary GM or admin can reopen a section'}), 403
+    try:
+        with get_engine().begin() as conn:
+            po = _load_order(conn, po_id, lock=True)
+            if po['status'] not in ('picking', 'picked'):
+                raise PickError(f'This order is {po["status"]}')
+            signer, _ = _signer(conn)
+            sec = _load_section(conn, po_id, section_id)
+            conn.execute(text("""
+                UPDATE comm_order_sections SET completed_by = NULL, completed_at = NULL WHERE id = :sid
+            """), {'sid': section_id})
+            set_order_pick_status(conn, po_id)
+            record_signoff(conn, signer, 'purchase_order.reopen_section', 'purchase_order', po_id,
+                           _get_user_location(conn), line_id=section_id, note=sec['name'])
+        return jsonify({'status': 'ok'})
+    except OperatorRequired:
+        return operator_required_response()
+    except PickError as e:
+        return _err(e)
+    except Exception as e:
+        logger.error(f'reopen_section: {e}')
+        return jsonify({'error': str(e)}), 500
+
+
+# ── marking a line ───────────────────────────────────────────────────────────
+
+@bp.route('/purchase-order-items/<int:item_id>/pick', methods=['PUT'])
+@comm_required
+def pick_item(item_id):
+    """
+    {picked_quantity: n} marks the line picked with n (in the line's unit);
+    {picked_quantity: null} clears the mark. Only the section's holder.
+    """
+    data = request.get_json(force=True) or {}
+    raw  = data.get('picked_quantity')
+    qty  = None
+    if raw not in (None, ''):
+        try:
+            qty = float(raw)
+        except (TypeError, ValueError):
+            return jsonify({'error': 'Picked amount must be a number'}), 400
+        if qty < 0:
+            return jsonify({'error': 'Picked amount cannot be negative'}), 400
+    try:
+        with get_engine().begin() as conn:
+            item = conn.execute(text("""
+                SELECT i.id, i.purchase_order_id, i.comm_section_id, i.product_id, i.order_unit_id,
+                       i.order_quantity, i.original_quantity
+                FROM purchase_order_items i WHERE i.id = :id
+            """), {'id': item_id}).mappings().fetchone()
+            if not item:
+                raise PickError('Line not found', 404)
+            po = _load_order(conn, item['purchase_order_id'], lock=True)
+            if po['status'] != 'picking':
+                raise PickError(f'This order is {po["status"]}; claim a section to pick'
+                                if po['status'] == 'accepted' else f'This order is {po["status"]}')
+            signer, me = _signer(conn)
+            sec = _load_section(conn, po['id'], item['comm_section_id'])
+            if sec['completed_at']:
+                raise PickError(f'{sec["name"]} is complete; a commissary GM can reopen it', 409)
+            if sec['claimed_key'] != me:
+                raise PickError(f'{sec["claimed_by"]} has {sec["name"]}' if sec['held'] and sec['claimed_key']
+                                else f'Claim {sec["name"]} first', 409)
+
+            asked = float(item['original_quantity'] if item['original_quantity'] is not None
+                          else item['order_quantity'])
+            new_qty = asked if qty is None else qty
+            base_units = load_base_units(conn, [item['product_id']])
+            bu = base_units.get(item['product_id'])
+            conv = load_conversion_map(conn, [item['product_id']], {item['order_unit_id']}, {bu})
+            f = base_factor(conv, item['order_unit_id'], bu, item['product_id'])
+            if f is None and new_qty != float(item['order_quantity']):
+                raise PickError("This line's unit has no conversion to the product's base unit; "
+                                "add the conversion on the product first")
+            conn.execute(text("""
+                UPDATE purchase_order_items SET
+                    original_quantity = CASE WHEN :changed THEN COALESCE(original_quantity, order_quantity)
+                                             ELSE original_quantity END,
+                    order_quantity    = :qty,
+                    base_quantity     = CASE WHEN :has_f THEN :base ELSE base_quantity END,
+                    base_unit_id      = CASE WHEN :has_f THEN :bu ELSE base_unit_id END,
+                    is_short          = :short,
+                    picked            = :marked,
+                    picked_by         = CASE WHEN :marked THEN :name ELSE NULL END,
+                    picked_at         = CASE WHEN :marked THEN NOW() ELSE NULL END,
+                    edited_by         = CASE WHEN :changed THEN :name ELSE edited_by END,
+                    edited_at         = CASE WHEN :changed THEN NOW() ELSE edited_at END
+                WHERE id = :id
+            """), {'id': item_id, 'qty': new_qty, 'has_f': f is not None,
+                   'base': round(new_qty * f, 4) if f is not None else None, 'bu': bu,
+                   'changed': new_qty != float(item['order_quantity']),
+                   'short': qty is not None and qty < asked,
+                   'marked': qty is not None, 'name': signer['name']})
+            conn.execute(text("UPDATE comm_order_sections SET claim_seen_at = NOW() WHERE id = :sid"),
+                         {'sid': sec['id']})
+        return jsonify({'status': 'ok', 'order_quantity': new_qty,
+                        'is_short': qty is not None and qty < asked, 'picked_by': signer['name'] if qty is not None else None})
+    except OperatorRequired:
+        return operator_required_response()
+    except PickError as e:
+        return _err(e)
+    except Exception as e:
+        logger.error(f'pick_item: {e}')
+        return jsonify({'error': str(e)}), 500

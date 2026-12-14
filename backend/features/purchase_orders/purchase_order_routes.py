@@ -2,7 +2,8 @@
 # backend/features/purchase_orders/purchase_order_routes.py
 # =============================================================================
 # Purchase Orders (Order History): list, view, PDF, edit, add/edit/receive items, and the lifecycle
-# open -> accepted -> shipped -> fulfilled.
+# open -> accepted -> shipped -> fulfilled; commissary orders are picked in between
+# (accepted -> picking -> picked -> shipped, see order_pick_routes.py).
 # order_type: 'scheduled' (made by an order sheet) or 'unscheduled' (placed by hand,
 # see unscheduled_order_routes.py; no inventory, par or on hand behind it).
 #
@@ -35,6 +36,10 @@ from core.auth import (
 )
 from core.database import get_engine
 from core.units import load_base_units, load_conversion_map, base_factor
+from core.operators import signer_for, record_signoff, OperatorRequired, operator_required_response
+from features.purchase_orders.order_pick_routes import (
+    ensure_sections, clear_picking, release_all_claims, set_order_pick_status,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -538,7 +543,7 @@ def get_purchase_order(po_id):
                 po.id, po.location_id, po.order_date, po.expected_date,
                 po.status, po.is_commissary, po.notes,
                 po.created_by, po.submitted_at,
-                po.shipped_at, po.shipped_by,
+                po.shipped_at, po.shipped_by, po.picked_at,
                 po.fulfilled_at, po.fulfilled_by, po.received_at,
                 po.sheet_submission_id,
                 po.order_type, po.reason, po.reference,
@@ -568,6 +573,8 @@ def get_purchase_order(po_id):
                 poi.base_unit_id,
                 poi.is_short,
                 poi.picked,
+                poi.picked_by,
+                poi.picked_at,
                 poi.received_status,
                 poi.received_note,
                 poi.received_by,
@@ -588,7 +595,9 @@ def get_purchase_order(po_id):
         """), {'id': po_id}).mappings().all()
 
         sections = conn.execute(text("""
-            SELECT id, name, sort_order
+            SELECT id, name, sort_order, claimed_by, claimed_at, completed_by, completed_at,
+                   (claimed_key IS NOT NULL
+                    AND claim_seen_at >= NOW() - make_interval(mins => 15)) AS held
             FROM comm_order_sections
             WHERE purchase_order_id = :id
             ORDER BY sort_order
@@ -647,6 +656,11 @@ def update_purchase_order(po_id):
                     """), {'id': po_id, 'at': data['received_at']})
                 except Exception:
                     return jsonify({'error': 'Bad received time'}), 400
+            if new_status in ('open', 'accepted'):
+                # Sent back: claims and completed sections go; line marks stay
+                clear_picking(conn, po_id)
+            if new_status in ('picking', 'picked'):
+                return jsonify({'error': 'Picking statuses are set by the pick screen'}), 400
             conn.execute(text("""
                 UPDATE purchase_orders SET
                     status        = COALESCE(:status, status),
@@ -705,8 +719,8 @@ def add_order_item(po_id):
 
             if not po:
                 return jsonify({'error': 'Order not found'}), 404
-            if po.status != 'accepted':
-                return jsonify({'error': 'Can only add items to draft orders'}), 400
+            if po.status not in ('accepted', 'picking', 'picked'):
+                return jsonify({'error': 'Items can only be added once the order is accepted, before it ships'}), 400
 
             # Resolve vendor item
             vendor_item = conn.execute(text("""
@@ -841,7 +855,11 @@ def add_order_item(po_id):
                     base_unit_id     = EXCLUDED.base_unit_id,
                     comm_section_id  = EXCLUDED.comm_section_id,
                     edited_by        = EXCLUDED.edited_by,
-                    edited_at        = NOW()
+                    edited_at        = NOW(),
+                    is_short         = FALSE,
+                    picked           = FALSE,
+                    picked_by        = NULL,
+                    picked_at        = NULL
                 RETURNING id
             """), {
                 'po_id':           po_id,
@@ -857,6 +875,14 @@ def add_order_item(po_id):
                 'edited_by':       g.user.get('email'),
             })
             item_id = result.fetchone().id
+            if po.is_commissary and po.status in ('picking', 'picked'):
+                # A new line in a section that was complete: it needs picking again
+                ensure_sections(conn, po_id)
+                conn.execute(text("""
+                    UPDATE comm_order_sections SET completed_by = NULL, completed_at = NULL
+                    WHERE id = (SELECT comm_section_id FROM purchase_order_items WHERE id = :item)
+                """), {'item': item_id})
+                set_order_pick_status(conn, po_id)
         return jsonify({'id': item_id}), 201
     except Exception as e:
         logger.error(f'add_order_item: {e}')
@@ -883,7 +909,7 @@ def update_order_item(item_id):
             # Get item + order status for permission check
             current = conn.execute(text("""
                 SELECT poi.order_quantity, poi.order_unit_id, poi.base_unit_id,
-                       poi.product_id, po.status
+                       poi.product_id, po.status, po.is_commissary
                 FROM purchase_order_items poi
                 JOIN purchase_orders po ON poi.purchase_order_id = po.id
                 WHERE poi.id = :id
@@ -895,6 +921,8 @@ def update_order_item(item_id):
             # Status-based permission check
             if not is_admin:
                 status = current.status
+                if status in ('picking', 'picked') or (status == 'accepted' and current.is_commissary):
+                    return jsonify({'error': 'Pick this order on its pick screen (claim the section first)'}), 403
                 if status == 'open':
                     # Store/GM can edit when open
                     if not any(r in roles for r in ['store', 'gm', 'admin']):
@@ -1037,6 +1065,9 @@ def accept_order(po_id):
                     updated_at = NOW()
                 WHERE id = :id
             """), {'id': po_id})
+            if conn.execute(text("SELECT is_commissary FROM purchase_orders WHERE id = :id"),
+                            {'id': po_id}).scalar():
+                ensure_sections(conn, po_id)
         return jsonify({'status': 'ok'})
     except Exception as e:
         logger.error(f'accept_order: {e}')
@@ -1044,18 +1075,38 @@ def accept_order(po_id):
 
 
 @bp.route('/purchase-orders/<int:po_id>/ship', methods=['POST'])
-@comm_manage_required
+@comm_item_edit_required
 def ship_order(po_id):
-    """Mark order as shipped — commissary GM or admin only."""
+    """
+    Mark the order shipped.
+    Commissary orders: once picked, by commissary staff (pickers also drive),
+    signed by whoever is signed in by PIN (their name goes in shipped_by). An
+    admin may also ship an accepted or picking order (override).
+    Other orders: accepted -> shipped, commissary GM or admin, as before.
+    """
     try:
         with get_engine().begin() as conn:
             po = conn.execute(text(
-                "SELECT status FROM purchase_orders WHERE id = :id"
+                "SELECT status, is_commissary FROM purchase_orders WHERE id = :id FOR UPDATE"
             ), {'id': po_id}).fetchone()
             if not po:
                 return jsonify({'error': 'Order not found'}), 404
-            if po.status != 'accepted':
-                return jsonify({'error': f'Cannot ship order in {po.status} status'}), 400
+            if po.is_commissary:
+                if not _has_role(ADMIN, COMM_GM, COMMISSARY):
+                    return jsonify({'error': 'Commissary access required'}), 403
+                allowed = ('accepted', 'picking', 'picked') if _has_role(ADMIN) else ('picked',)
+                if po.status not in allowed:
+                    msg = ('Finish picking first: every section must be complete'
+                           if po.status in ('accepted', 'picking') else f'Cannot ship order in {po.status} status')
+                    return jsonify({'error': msg}), 400
+                signer = signer_for(conn, _get_user_location(conn))
+                by = signer['name']
+            else:
+                if not _has_role(ADMIN, COMM_GM):
+                    return jsonify({'error': 'Commissary manager access required'}), 403
+                if po.status != 'accepted':
+                    return jsonify({'error': f'Cannot ship order in {po.status} status'}), 400
+                signer, by = None, g.user.get('email')
 
             conn.execute(text("""
                 UPDATE purchase_orders SET
@@ -1064,8 +1115,14 @@ def ship_order(po_id):
                     shipped_by = :by,
                     updated_at = NOW()
                 WHERE id = :id
-            """), {'id': po_id, 'by': g.user.get('email')})
-        return jsonify({'status': 'ok'})
+            """), {'id': po_id, 'by': by})
+            if po.is_commissary:
+                release_all_claims(conn, po_id)
+                record_signoff(conn, signer, 'purchase_order.ship', 'purchase_order', po_id,
+                               _get_user_location(conn), note=f'from {po.status}')
+        return jsonify({'status': 'ok', 'shipped_by': by})
+    except OperatorRequired:
+        return operator_required_response()
     except Exception as e:
         logger.error(f'ship_order: {e}')
         return jsonify({'error': str(e)}), 500

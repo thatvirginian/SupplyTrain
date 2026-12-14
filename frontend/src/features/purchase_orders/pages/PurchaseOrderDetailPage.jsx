@@ -5,20 +5,12 @@ import { useAuth } from '../../../core/auth/AuthContext.js'
 import { NumericInput } from '../../../core/components/NumericInput.jsx'
 import { formatDate, toDateInputValue } from '../../../core/utils/dateUtils.js'
 import { useDebounce } from '../../../core/hooks/useDebounce.js'
-import { orderReasonLabel } from '../orderConstants.js'
+import { orderReasonLabel, orderStatusBadge, orderStatusLabel, PICK_STATUSES } from '../orderConstants.js'
+import { useOperator } from '../../../core/operators/OperatorContext.jsx'
 import '../../../core/styles/shared-ui.css'
 import '../../../core/styles/order-and-print.css'
 import './PurchaseOrderDetailPage.css'
 import '../../catalog/pages/VendorItemsPage.css'   // uses classes defined in this stylesheet
-
-const STATUS_BADGE = {
-  open:      'badge-warning',
-  accepted:  'badge-info',
-  submitted: 'badge-info',
-  shipped:   'badge-info',
-  fulfilled: 'badge-success',
-  cancelled: 'badge-error',
-}
 
 const POLL_INTERVAL = 30000
 
@@ -36,6 +28,7 @@ export default function PurchaseOrderDetailPage() {
   const { id }   = useParams()
   const navigate = useNavigate()
   const { isAdmin, isManager, isComm, isCommGM, isCommUser, isStore, isGM } = useAuth()
+  const { shared: operatorShared, openSignIn } = useOperator()
 
   const [order,   setOrder]   = useState(null)
   const [loading, setLoading] = useState(true)
@@ -47,8 +40,7 @@ export default function PurchaseOrderDetailPage() {
   const [savingItems,   setSavingItems]   = useState(new Set())
   const [itemSaveError, setItemSaveError] = useState({})
 
-  // Pick list
-  const [checkedItems,      setCheckedItems]      = useState(new Set())
+  // Sections (commissary)
   const [collapsedSections, setCollapsedSections] = useState(new Set())
 
   // Receive mode (shipped state)
@@ -84,14 +76,7 @@ export default function PurchaseOrderDetailPage() {
     try {
       const res = await axios.get(`/api/purchase-orders/${id}`)
       setOrder(prev => {
-        if (!prev) {
-          // Initialize checkedItems from picked state on first load
-          const picked = new Set(
-            (res.data.items || []).filter(i => i.picked).map(i => i.id)
-          )
-          setCheckedItems(picked)
-          return res.data
-        }
+        if (!prev) return res.data
         const mergedItems = res.data.items?.map(remoteItem => {
           if (editingRef.current.has(remoteItem.id)) {
             const localItem = prev.items?.find(i => i.id === remoteItem.id)
@@ -136,28 +121,6 @@ export default function PurchaseOrderDetailPage() {
       ...prev,
       items: prev.items.map(item => item.id === itemId ? { ...item, ...changes } : item)
     }))
-  }
-
-  // ── Pick list checkbox — saves picked state ────────────────────────────────
-  const handleToggleCheck = async (item) => {
-    const newPicked = !checkedItems.has(item.id)
-    setCheckedItems(prev => {
-      const next = new Set(prev)
-      newPicked ? next.add(item.id) : next.delete(item.id)
-      return next
-    })
-    updateItemLocally(item.id, { picked: newPicked })
-    try {
-      await axios.put(`/api/purchase-order-items/${item.id}`, { picked: newPicked })
-    } catch (e) {
-      // Revert
-      setCheckedItems(prev => {
-        const next = new Set(prev)
-        newPicked ? next.delete(item.id) : next.add(item.id)
-        return next
-      })
-      updateItemLocally(item.id, { picked: item.picked })
-    }
   }
 
   // ── Short toggle ───────────────────────────────────────────────────────────
@@ -275,6 +238,10 @@ export default function PurchaseOrderDetailPage() {
       open:      'Reopen this order? Store will be able to edit it again.',
       cancelled: 'Cancel this order?',
     }
+    // Shipping a commissary order is signed: whoever takes it out enters their PIN
+    if (newStatus === 'shipped' && order.is_commissary && operatorShared) {
+      try { await openSignIn() } catch { return }
+    }
     if (!confirm(messages[newStatus] || `Mark as ${newStatus}?`)) return
     setSaving(true)
     try {
@@ -288,7 +255,7 @@ export default function PurchaseOrderDetailPage() {
       setSaved(true)
       setTimeout(() => setSaved(false), 2000)
       fetchOrder()
-    } catch (e) { console.error('Failed to update status', e) }
+    } catch (e) { setActionMsg({ kind: 'error', text: apiError(e, 'Status not changed.') }) }
     finally { setSaving(false) }
   }
 
@@ -349,24 +316,25 @@ export default function PurchaseOrderDetailPage() {
   const isAccepted  = order.status === 'accepted'
   const isShipped   = order.status === 'shipped'
   const isFulfilled = order.status === 'fulfilled'
-  const canEdit     = isManager || (isCommUser && order.is_commissary)
   const canDelete   = isAdmin
-  // Store/GM can edit when open, comm/comm_gm can edit when accepted, admin always
+  // Commissary orders from accepted to picked are picked on the pick screen
+  const isPickPhase = order.is_commissary && PICK_STATUSES.includes(order.status)
+  // Store/GM can edit when open, comm/comm_gm can edit a non-commissary order when
+  // accepted (commissary ones are picked on the pick screen), admin always
   const isEditable  = isAdmin
     || (isOpen && (isStore || isGM))
-    || (isAccepted && (isComm || isCommGM))
+    || (isAccepted && (isComm || isCommGM) && !order.is_commissary)
   const canAccept   = isOpen && (isCommGM || isAdmin)
-  const canShip     = isAccepted && (isCommGM || isAdmin)
+  const canPick     = isPickPhase && isCommUser
+  const canShip     = order.is_commissary
+    ? (isCommUser && (order.status === 'picked' || (isAdmin && isPickPhase)))
+    : (isAccepted && (isCommGM || isAdmin))
   const canFulfill  = isShipped && (isStore || isManager || isAdmin)
   const canReceive  = isShipped
 
-  const COL_GAP = '8px'
-  const showCheckbox = !isFulfilled && !isShipped && !isOpen
-  const commCols = isShipped   ? '1fr 80px 80px 80px 100px 70px'
-    : isFulfilled  ? (canDelete ? '1fr 80px 80px 70px' : '1fr 80px 80px')
-    : isOpen       ? (canDelete ? '1fr 80px 80px 70px' : '1fr 80px 80px')
-    : isEditable   ? (isManager || canDelete ? '40px 1fr 80px 80px 50px 70px' : '40px 1fr 80px 80px 50px')
-    : canDelete    ? '40px 1fr 80px 80px 70px' : '40px 1fr 80px 80px'
+  const shortCol = isEditable && !isOpen && !isFulfilled     // short toggle (admin while picking)
+  const delCol   = canDelete && !isFulfilled
+  const commCols = ['1fr', '80px', '80px', shortCol && '50px', delCol && '70px'].filter(Boolean).join(' ')
   const poCols = isEditable ? '1fr 120px 80px 80px 70px' : '1fr 120px 80px 80px'
 
   const formatDate2 = (d) => d ? new Date(d).toLocaleDateString('en-US', {
@@ -375,7 +343,7 @@ export default function PurchaseOrderDetailPage() {
 
   // ── Item row renderer ──────────────────────────────────────────────────────
   const renderItemRow = (item, isComm) => {
-    const isPicked   = checkedItems.has(item.id)
+    const isPicked   = !!item.picked_at
     const isSaving   = savingItems.has(item.id)
     const hasError   = itemSaveError[item.id]
     const isEditingQ = editingItem === item.id
@@ -430,19 +398,18 @@ export default function PurchaseOrderDetailPage() {
 
     return (
       <div key={item.id}
-        className={`order-row ${isPicked ? 'order-row-checked' : ''} ${item.is_short ? 'order-row-short' : ''}`}
+        className={`order-row ${item.is_short ? 'order-row-short' : ''}`}
         style={{ gridTemplateColumns: isComm ? commCols : poCols }}>
-
-        {/* Checkbox moved to left for commissary pick list */}
-        {isComm && showCheckbox && (
-          <div className="order-cell order-cell-check no-print">
-            <input type="checkbox" checked={isPicked} onChange={() => handleToggleCheck(item)} />
-          </div>
-        )}
 
         <div className="order-cell order-cell-name">
           <span className="order-product-name">{item.product_name}</span>
           {item.is_short && <span className="order-short-badge">short</span>}
+          {isComm && isPicked && !isShipped && (
+            <span className="order-picked-badge"
+              title={`Picked by ${item.picked_by || '?'}${item.picked_at ? ' · ' + new Date(item.picked_at).toLocaleString() : ''}`}>
+              ✓ {item.picked_by}
+            </span>
+          )}
           {isFulfilled && item.received_status === 'returned' && (
             <span className="order-short-badge" title={item.received_note || 'Returned: counted as 0 received'}>returned</span>
           )}
@@ -490,8 +457,8 @@ export default function PurchaseOrderDetailPage() {
 
         <div className="order-cell order-cell-unit">{item.order_unit || '—'}</div>
 
-        {/* Short toggle — accepted state only */}
-        {isComm && isEditable && !isFulfilled && !isOpen && (
+        {/* Short toggle — admin while the order is being picked */}
+        {isComm && shortCol && (
           <div className="order-cell order-cell-short no-print">
             <button className={`short-btn ${item.is_short ? 'short-btn-active' : ''}`}
               title={item.is_short ? 'Clear short' : 'Mark short'}
@@ -542,8 +509,8 @@ export default function PurchaseOrderDetailPage() {
         </div>
         <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', flexWrap: 'wrap' }}>
           {saved && <span className="save-confirm">Saved ✓</span>}
-          <span className={`badge ${STATUS_BADGE[order.status] || 'badge-neutral'}`}>
-            {order.status.charAt(0).toUpperCase() + order.status.slice(1)}
+          <span className={`badge ${orderStatusBadge(order.status)}`}>
+            {orderStatusLabel(order.status)}
           </span>
           <span className={`badge ${order.is_commissary ? 'badge-warning' : 'badge-info'}`}>
             {order.is_commissary ? 'Commissary' : 'Purchase'}
@@ -563,9 +530,18 @@ export default function PurchaseOrderDetailPage() {
             <button className="btn btn-primary" disabled={saving}
               onClick={() => handleStatusChange('accepted')}>Accept Order</button>
           )}
+          {canPick && (
+            <button className="btn btn-primary" onClick={() => navigate(`/orders/${id}/pick`)}>
+              {order.status === 'picked' ? 'Pick screen' : 'Pick'}
+            </button>
+          )}
           {canShip && (
-            <button className="btn btn-primary" disabled={saving}
-              onClick={() => handleStatusChange('shipped')}>Mark Shipped</button>
+            <button className={`btn ${order.status === 'picked' || !order.is_commissary ? 'btn-primary' : 'btn-secondary'}`}
+              disabled={saving}
+              title={order.is_commissary && order.status !== 'picked' ? 'Admin: ship before picking is finished' : undefined}
+              onClick={() => handleStatusChange('shipped')}>
+              {order.is_commissary && operatorShared ? 'Ship (enter PIN)' : 'Mark Shipped'}
+            </button>
           )}
           {canFulfill && !isCommGM && (
             <button className="btn btn-primary" disabled={fulfilling}
@@ -762,18 +738,17 @@ export default function PurchaseOrderDetailPage() {
         {order.is_commissary && order.sections?.length > 0 && !isShipped ? (
           <>
             <div className="order-row order-row-header" style={{ gridTemplateColumns: commCols }}>
-              {showCheckbox && <div className="order-cell no-print" />}
               <div className="order-cell">Product</div>
               <div className="order-cell order-cell-qty">Qty</div>
               <div className="order-cell order-cell-unit">Unit</div>
-              {isEditable && <div className="order-cell no-print" />}
-              {(isEditable && isManager) || canDelete ? <div className="order-cell no-print" /> : null}
+              {shortCol && <div className="order-cell no-print" />}
+              {delCol && <div className="order-cell no-print" />}
             </div>
             {order.sections.map(section => {
               const sectionItems = order.items?.filter(i => i.comm_section_id === section.id) || []
               if (!sectionItems.length) return null
               const isCollapsed  = collapsedSections.has(section.id)
-              const pickedCount  = sectionItems.filter(i => checkedItems.has(i.id)).length
+              const pickedCount  = sectionItems.filter(i => i.picked_at).length
               return (
                 <div key={section.id}>
                   <div className="order-section-header"
@@ -781,6 +756,8 @@ export default function PurchaseOrderDetailPage() {
                     onClick={() => toggleSection(section.id)}>
                     <span>{section.name}</span>
                     <span style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.65rem', opacity: 0.8 }}>
+                      {section.completed_by && !isShipped && <span>complete · {section.completed_by}</span>}
+                      {!section.completed_by && section.held && <span>{section.claimed_by} is picking</span>}
                       {pickedCount > 0 && <span>{pickedCount}/{sectionItems.length} ✓</span>}
                       <span>{isCollapsed ? '▶' : '▼'}</span>
                     </span>
@@ -794,12 +771,14 @@ export default function PurchaseOrderDetailPage() {
           <>
             {!isShipped && (
               <div className="order-row order-row-header" style={{ gridTemplateColumns: order.is_commissary ? commCols : poCols }}>
-                {order.is_commissary && showCheckbox && <div className="order-cell no-print" />}
                 <div className="order-cell">Product</div>
                 {!order.is_commissary && <div className="order-cell order-cell-code">Vendor Code</div>}
                 <div className="order-cell order-cell-qty">Qty</div>
                 <div className="order-cell order-cell-unit">Unit</div>
-                {isEditable && <div className="order-cell no-print" />}
+                {order.is_commissary ? <>
+                  {shortCol && <div className="order-cell no-print" />}
+                  {delCol && <div className="order-cell no-print" />}
+                </> : isEditable && <div className="order-cell no-print" />}
               </div>
             )}
             {order.items?.length === 0 ? (

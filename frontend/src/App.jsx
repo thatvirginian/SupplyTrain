@@ -10,6 +10,7 @@ import RecipeListPage from './features/recipes/pages/RecipeListPage.jsx'
 import RecipeDetailPage from './features/recipes/pages/RecipeDetailPage.jsx'
 import PurchaseOrderHistoryPage from './features/purchase_orders/pages/PurchaseOrderHistoryPage.jsx'
 import PurchaseOrderDetailPage from './features/purchase_orders/pages/PurchaseOrderDetailPage.jsx'
+import PickOrderPage               from './features/purchase_orders/pages/PickOrderPage.jsx'
 import DashboardPage from './features/dashboard/pages/DashboardPage.jsx'
 import VendorItemsPage from './features/catalog/pages/VendorItemsPage.jsx'
 import VendorsPage     from './features/catalog/pages/VendorsPage.jsx'
@@ -170,6 +171,7 @@ function App() {
             {/* Commissary: production (admin, commissary gm, commissary staff) */}
             {isCommUser && <>
               <Route path="production"                element={<ProductionHomePage />} />
+              <Route path="orders/:id/pick"           element={<PickOrderPage />} />
               <Route path="production/run/:runId"     element={<ProductionRunPage />} />
               <Route path="production-plan"           element={<ProductionPlanPage />} />
               <Route path="commissary-stock"          element={<CommissaryStockPage />} />
