@@ -46,6 +46,25 @@ logger = logging.getLogger(__name__)
 bp = Blueprint('purchase_order_routes', __name__, url_prefix='/api')
 
 
+def own_store_location(location_id, conn=None):
+    """
+    True when the user may act as the store for an order at location_id:
+    admins always; store / GM roles only for their own location (login email ->
+    locations.contact_email). A commissary login that also has a store role is
+    the store only for the commissary's own orders.
+    """
+    if _has_role(ADMIN):
+        return True
+    if not _has_role(GM, STORE):
+        return False
+    if conn is None:
+        with get_engine().connect() as c:
+            own = _get_user_location(c)
+    else:
+        own = _get_user_location(conn)
+    return bool(own) and str(own) == str(location_id)
+
+
 # =============================================================================
 # Purchase Orders
 # =============================================================================
@@ -58,6 +77,9 @@ def list_purchase_orders():
     - admin: all orders
     - gm/store: their location's orders
     - commissary/comm_gm: commissary orders only
+    - a login with both (the commissary's own login also has a store role, so it
+      can order for itself): every commissary order, plus its own location's orders
+      (?location_id then narrows within those)
     """
     roles        = g.user.get('roles', [])
     is_admin     = ADMIN in roles
@@ -79,16 +101,24 @@ def list_purchase_orders():
     per_page     = request.args.get('per_page', 20, type=int)
     offset       = (page - 1) * per_page
 
+    own_location = None
     with get_engine().connect() as conn:
         if not is_admin and (is_gm or is_store):
-            location_id = _get_user_location(conn)
+            own_location = _get_user_location(conn)
 
     filters = []
     params  = {'limit': per_page, 'offset': offset}
 
-    # Commissary users only see commissary orders
     if is_comm_user and not is_admin:
-        filters.append('po.is_commissary = TRUE')
+        # Commissary users see commissary orders; with a store role too, also
+        # their own location's orders (e.g. the commissary's own PFG orders)
+        if own_location:
+            filters.append('(po.is_commissary = TRUE OR po.location_id = :own_location)')
+            params['own_location'] = own_location
+        else:
+            filters.append('po.is_commissary = TRUE')
+    elif own_location:
+        location_id = own_location          # store / GM: their own location only
 
     if location_id:
         filters.append('po.location_id = :location_id')
@@ -606,6 +636,9 @@ def get_purchase_order(po_id):
     result = dict(po)
     result['items']    = [dict(i) for i in items]
     result['sections'] = [dict(s) for s in sections]
+    # The order is for the user's own location: store-side actions (edit while
+    # open, receive, fulfill) are only for that location (admins: any)
+    result['own_location'] = own_store_location(po['location_id'])
     return jsonify(result)
 
 
@@ -909,7 +942,7 @@ def update_order_item(item_id):
             # Get item + order status for permission check
             current = conn.execute(text("""
                 SELECT poi.order_quantity, poi.order_unit_id, poi.base_unit_id,
-                       poi.product_id, po.status, po.is_commissary
+                       poi.product_id, po.status, po.is_commissary, po.location_id
                 FROM purchase_order_items poi
                 JOIN purchase_orders po ON poi.purchase_order_id = po.id
                 WHERE poi.id = :id
@@ -924,9 +957,9 @@ def update_order_item(item_id):
                 if status in ('picking', 'picked') or (status == 'accepted' and current.is_commissary):
                     return jsonify({'error': 'Pick this order on its pick screen (claim the section first)'}), 403
                 if status == 'open':
-                    # Store/GM can edit when open
-                    if not any(r in roles for r in ['store', 'gm', 'admin']):
-                        return jsonify({'error': 'Not authorized'}), 403
+                    # Store/GM can edit when open, their own location's orders only
+                    if not own_store_location(current.location_id, conn):
+                        return jsonify({'error': 'Only the store that placed this order can change it'}), 403
                 elif status == 'accepted':
                     # Comm/comm_gm can edit when accepted
                     if not any(r in roles for r in ['commissary', 'commissary_gm', 'admin']):
@@ -1015,12 +1048,14 @@ def receive_order_item(item_id):
     try:
         with get_engine().begin() as conn:
             row = conn.execute(text("""
-                SELECT po.status FROM purchase_order_items poi
+                SELECT po.status, po.location_id FROM purchase_order_items poi
                 JOIN purchase_orders po ON po.id = poi.purchase_order_id
                 WHERE poi.id = :id
             """), {'id': item_id}).fetchone()
             if not row:
                 return jsonify({'error': 'Item not found'}), 404
+            if not own_store_location(row.location_id, conn):
+                return jsonify({'error': 'Only the store receiving this order can mark it'}), 403
             if row.status == 'fulfilled':
                 if not _has_role(ADMIN):
                     return jsonify({'error': 'This order is fulfilled; only an admin can change what was received'}), 403
@@ -1144,10 +1179,12 @@ def fulfill_order(po_id):
     try:
         with get_engine().begin() as conn:
             po = conn.execute(text(
-                "SELECT status FROM purchase_orders WHERE id = :id"
+                "SELECT status, location_id FROM purchase_orders WHERE id = :id"
             ), {'id': po_id}).fetchone()
             if not po:
                 return jsonify({'error': 'Order not found'}), 404
+            if not own_store_location(po.location_id, conn):
+                return jsonify({'error': 'Only the store receiving this order can fulfill it'}), 403
             if po.status != 'shipped':
                 return jsonify({'error': f'Cannot fulfill order in {po.status} status'}), 400
 

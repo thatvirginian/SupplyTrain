@@ -23,6 +23,7 @@ import logging
 from core.auth import (
     store_required, _is_admin, _get_user_location,
 )
+from features.commissary.commissary_access import is_commissary_location
 from core.database import get_engine
 from core.units import (
     load_base_units, load_conversion_map, base_factor, load_unit_choices,
@@ -113,16 +114,23 @@ def _with_units(conn, products):
 @bp.route('/unscheduled-orders/vendors', methods=['GET'])
 @store_required
 def list_order_vendors():
-    """Active vendors that sell at least one product. Commissary first."""
+    """
+    Active vendors that sell at least one product. Commissary first.
+    Ordering for a commissary (its own login, or an admin's ?location_id): no
+    commissary vendor, a commissary does not order from itself.
+    """
     with get_engine().connect() as conn:
+        location_id = _resolve_location(conn, request.args.get('location_id'))
+        own_comm = is_commissary_location(conn, location_id)
         rows = conn.execute(text("""
             SELECT v.id, v.name, v.is_commissary
             FROM vendors v
             WHERE v.active = TRUE
               AND EXISTS (SELECT 1 FROM vendor_items vi
                           WHERE vi.vendor_id = v.id AND vi.product_id IS NOT NULL)
+              AND NOT (:own_comm AND COALESCE(v.is_commissary, FALSE))
             ORDER BY v.is_commissary DESC, v.name
-        """)).mappings().all()
+        """), {'own_comm': own_comm}).mappings().all()
     return jsonify([dict(r) for r in rows])
 
 
@@ -205,6 +213,8 @@ def create_unscheduled_order():
             """), {'id': vendor_id}).fetchone()
             if not vendor:
                 return jsonify({'error': 'Vendor not found'}), 404
+            if vendor.is_commissary and is_commissary_location(conn, location_id):
+                return jsonify({'error': 'A commissary cannot place a commissary order to itself'}), 400
 
             catalog = {p['product_id']: p for p in _with_units(conn, _vendor_products(
                 conn, vendor_id, location_id, product_ids=[l['product_id'] for l in lines]))}

@@ -26,6 +26,7 @@ from core.auth import (
     can_edit_submitted_inventory,
 )
 from core.database import get_engine
+from features.commissary.commissary_access import is_commissary_location
 from features.inventory.inventory_count_service import (
     adopt_day_counts, copy_sheet_entries, refresh_day_counts,
 )
@@ -1484,8 +1485,16 @@ def submit_sheet(submission_id):
             commissary_po_ids = []
             po_item_map       = {}  # product_id → (order_qty, order_unit_id) for snapshot
 
+            # A commissary does not order from itself: on a commissary's own count
+            # sheet, lines that resolve to a commissary vendor are counted (the
+            # inventory keeps them) but not ordered.
+            self_comm     = is_commissary_location(conn, sub['location_id'])
+            skipped_self  = []
             for vid, vdata in vendor_entries.items():
                 is_comm = vdata['is_commissary']
+                if is_comm and self_comm:
+                    skipped_self.append(vdata['vendor_name'])
+                    continue
 
                 po_result = conn.execute(text("""
                     INSERT INTO purchase_orders (
@@ -1714,6 +1723,7 @@ def submit_sheet(submission_id):
             'po_count':                len(po_ids),
             'commissary_po_ids':       commissary_po_ids,
             'commissary_po_count':     len(commissary_po_ids),
+            'skipped_self_vendors':    skipped_self,
             'inventory_submission_id': inv_submission_id,
         })
     except Exception as e:

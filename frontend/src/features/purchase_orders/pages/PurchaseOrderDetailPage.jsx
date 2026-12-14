@@ -321,16 +321,20 @@ export default function PurchaseOrderDetailPage() {
   const isPickPhase = order.is_commissary && PICK_STATUSES.includes(order.status)
   // Store/GM can edit when open, comm/comm_gm can edit a non-commissary order when
   // accepted (commissary ones are picked on the pick screen), admin always
+  // Store-side actions (edit while open, receive, fulfill) belong to the store the
+  // order is for. A commissary login with a store role is that store only for the
+  // commissary's own orders (own_location comes from the server).
+  const isStoreSide = !isAdmin && (isStore || isGM) && order.own_location
   const isEditable  = isAdmin
-    || (isOpen && (isStore || isGM))
+    || (isOpen && isStoreSide)
     || (isAccepted && (isComm || isCommGM) && !order.is_commissary)
   const canAccept   = isOpen && (isCommGM || isAdmin)
   const canPick     = isPickPhase && isCommUser
   const canShip     = order.is_commissary
     ? (isCommUser && (order.status === 'picked' || (isAdmin && isPickPhase)))
     : (isAccepted && (isCommGM || isAdmin))
-  const canFulfill  = isShipped && (isStore || isManager || isAdmin)
-  const canReceive  = isShipped
+  const canFulfill  = isShipped && (isAdmin || isStoreSide)
+  const canReceive  = canFulfill
 
   const shortCol = isEditable && !isOpen && !isFulfilled     // short toggle (admin while picking)
   const delCol   = canDelete && !isFulfilled
@@ -365,20 +369,22 @@ export default function PurchaseOrderDetailPage() {
             <button
               className={`btn btn-sm ${item.received_status === 'received' ? 'btn-primary' : 'btn-secondary'}`}
               style={{ fontSize: '0.65rem', padding: '0.2rem 0.4rem' }}
+              disabled={!canReceive}
               onClick={() => handleReceiveItem(item, 'received')}>
               ✓
             </button>
             <button
               className={`btn btn-sm ${item.received_status === 'returned' ? 'btn-danger' : 'btn-secondary'}`}
               style={{ fontSize: '0.65rem', padding: '0.2rem 0.4rem' }}
+              disabled={!canReceive}
               onClick={() => handleReceiveItem(item, 'returned')}>
               ↩
             </button>
           </div>
           <div className="order-cell">
             <input className="input" style={{ fontSize: '0.7rem', padding: '0.2rem 0.4rem' }}
-              placeholder="Note..."
-              value={receiveNotes[item.id] || ''}
+              placeholder="Note..." disabled={!canReceive}
+              value={receiveNotes[item.id] || item.received_note || ''}
               onChange={e => setReceiveNotes(prev => ({ ...prev, [item.id]: e.target.value }))}
               onBlur={async e => {
                 if (item.received_status) {
@@ -543,7 +549,7 @@ export default function PurchaseOrderDetailPage() {
               {order.is_commissary && operatorShared ? 'Ship (enter PIN)' : 'Mark Shipped'}
             </button>
           )}
-          {canFulfill && !isCommGM && (
+          {canFulfill && (
             <button className="btn btn-primary" disabled={fulfilling}
               onClick={handleFulfill}>
               {fulfilling ? 'Fulfilling...' : 'Mark Fulfilled'}

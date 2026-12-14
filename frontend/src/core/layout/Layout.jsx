@@ -127,10 +127,13 @@ function NavGroup({ id, label, icon, collapsed, children, paths }) {
 export default function Layout() {
   const { user, isAdmin, isCommGM, isStoreUser, isCommUser, isManager } = useAuth()
 
-  // Commissary-only users (commissary, commissary GM, not admin or store) get
-  // their orders and inventories in the Commissary section instead of the
-  // store-side Inventory section.
-  const isCommissaryOnly = isCommUser && !isAdmin && !isStoreUser
+  // Commissary users (commissary, commissary GM; not admin) get the commissary
+  // layout: their orders and inventories in the Commissary section instead of the
+  // store-side sections. A commissary is a store with more features, so its login
+  // may also have a store role: then it also gets the store's own ordering pages
+  // (Scheduled / Unscheduled Order, e.g. its own PFG orders) under "Our Orders".
+  const isCommissaryLayout = isCommUser && !isAdmin
+  const ordersForItself    = isCommissaryLayout && isStoreUser
 
   // Persist collapsed state in localStorage
   const [collapsed, setCollapsed] = useState(() => {
@@ -201,7 +204,7 @@ export default function Layout() {
             {isCommGM && !isAdmin && (
               <NavItem to="/production-templates" label="Prod Templates" icon="⊠" collapsed={collapsed} />
             )}
-            {isCommissaryOnly && <>
+            {isCommissaryLayout && <>
               <NavItem to="/orders/history"    label="Order History"     icon="◷" collapsed={collapsed} />
               <NavItem to="/transfers"         label="Transfers"         icon="⇆" collapsed={collapsed} />
               <NavItem to="/inventory"         label="Take Inventory"    icon="⧉" collapsed={collapsed} end />
@@ -212,7 +215,13 @@ export default function Layout() {
 
           {/* Grouped by what things are. A scheduled order is the count sheet: submitting it
               creates the orders (order_type 'scheduled') and saves the count as an inventory. */}
-          {!isCommissaryOnly && <>
+          {ordersForItself && <>
+            {!collapsed && <div className="nav-section-label">Our Orders</div>}
+            <NavItem to="/count-sheets"   label="Scheduled Order"   icon="≡" collapsed={collapsed} />
+            <NavItem to="/orders/new"     label="Unscheduled Order" icon="✚" collapsed={collapsed} />
+          </>}
+
+          {!isCommissaryLayout && <>
             {!collapsed && <div className="nav-section-label">Orders</div>}
             <NavItem to="/count-sheets"   label="Scheduled Order"   icon="≡" collapsed={collapsed} />
             {isStoreUser && (

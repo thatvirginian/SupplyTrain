@@ -118,11 +118,13 @@ function App() {
           <Route path="/" element={<Layout />}>
             {/* Default redirect */}
             <Route index element={
-              isAdmin || isGM
+              isAdmin
                 ? <Navigate to="/dashboard" replace />
-                : isCommUser
+                : isCommUser                       // a commissary login, even with a store role too
                   ? <Navigate to="/production" replace />
-                  : <Navigate to="/count-sheets" replace />
+                  : isGM
+                    ? <Navigate to="/dashboard" replace />
+                    : <Navigate to="/count-sheets" replace />
             } />
 
             {/* Admin only routes */}
