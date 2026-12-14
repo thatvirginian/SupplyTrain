@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import { formatDateShort } from '../../../core/utils/dateUtils.js'
 import axios from 'axios'
 import { useAuth } from '../../../core/auth/AuthContext.js'
@@ -17,7 +17,12 @@ const localDate = (n = 0) => {
 
 export default function PurchaseOrderHistoryPage() {
   const navigate = useNavigate()
-  const { isStoreUser } = useAuth()
+  const { isStoreUser, isCommUser, isAdmin } = useAuth()
+  // For the commissary this is "Incoming Orders" (the store orders it fills)
+  const title = isCommUser && !isAdmin ? 'Incoming Orders' : 'Order History'
+  // Filters live in the address (?status=picking ...), so a link (e.g. from the
+  // commissary dashboard) can open the list already filtered, and a refresh keeps them
+  const [sp, setSp] = useSearchParams()
 
   const [orders,    setOrders]    = useState([])
   const [locations, setLocations] = useState([])
@@ -26,14 +31,14 @@ export default function PurchaseOrderHistoryPage() {
   const [total,     setTotal]     = useState(0)
 
   // Filters
-  const [locationId,  setLocationId]  = useState('')
-  const [vendorId,    setVendorId]    = useState('')
-  const [status,      setStatus]      = useState('')
-  const [isComm,      setIsComm]      = useState('')
-  const [orderType,   setOrderType]   = useState('')
-  const [dateField,   setDateField]   = useState('order')   // 'order' | 'delivery': filter + sort
-  const [dateFrom,    setDateFrom]    = useState('')
-  const [dateTo,      setDateTo]      = useState('')
+  const [locationId,  setLocationId]  = useState(() => sp.get('location_id') || '')
+  const [vendorId,    setVendorId]    = useState(() => sp.get('vendor_id') || '')
+  const [status,      setStatus]      = useState(() => sp.get('status') || '')
+  const [isComm,      setIsComm]      = useState(() => sp.get('is_commissary') || '')
+  const [orderType,   setOrderType]   = useState(() => sp.get('order_type') || '')
+  const [dateField,   setDateField]   = useState(() => sp.get('date_field') === 'delivery' ? 'delivery' : 'order')   // filter + sort
+  const [dateFrom,    setDateFrom]    = useState(() => sp.get('date_from') || '')
+  const [dateTo,      setDateTo]      = useState(() => sp.get('date_to') || '')
   const [page,        setPage]        = useState(1)
   const PER_PAGE = 20
 
@@ -73,6 +78,16 @@ export default function PurchaseOrderHistoryPage() {
   }, [])
 
   useEffect(() => { fetchStatic() }, [fetchStatic])
+  // Keep the address in step with the filters (replace: no extra Back steps)
+  useEffect(() => {
+    const next = new URLSearchParams()
+    const put = (k, v) => { if (v) next.set(k, v) }
+    put('location_id', locationId); put('vendor_id', vendorId); put('status', status)
+    put('is_commissary', isComm); put('order_type', orderType)
+    if (dateField === 'delivery') next.set('date_field', 'delivery')
+    put('date_from', dateFrom); put('date_to', dateTo)
+    if (next.toString() !== sp.toString()) setSp(next, { replace: true })
+  }, [locationId, vendorId, status, isComm, orderType, dateField, dateFrom, dateTo])   // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { setPage(1) }, [locationId, vendorId, status, isComm, orderType, dateField, dateFrom, dateTo])
   useEffect(() => { fetchOrders() }, [fetchOrders])
 
@@ -87,7 +102,7 @@ export default function PurchaseOrderHistoryPage() {
     <div className="page">
       <div className="page-header">
         <div>
-          <h1 className="page-title">Order History</h1>
+          <h1 className="page-title">{title}</h1>
           <p className="page-subtitle">{total} orders</p>
         </div>
         {isStoreUser && (
@@ -118,6 +133,7 @@ export default function PurchaseOrderHistoryPage() {
         <select className="input filter-select" value={status}
           onChange={e => setStatus(e.target.value)}>
           <option value="">All Statuses</option>
+          <option value="open,accepted,picking,picked">Not shipped yet</option>
           {ORDER_STATUSES.map(st => <option key={st.value} value={st.value}>{st.label}</option>)}
         </select>
 

@@ -197,6 +197,9 @@ export default function Layout() {
 
           {isCommUser && <>
             {!collapsed && <div className="nav-section-label">Commissary</div>}
+            {isCommissaryLayout && (
+              <NavItem to="/commissary-dashboard" label="Dashboard"    icon="◈" collapsed={collapsed} />
+            )}
             <NavItem to="/production"            label="Production"      icon="⚒" collapsed={collapsed} />
             <NavItem to="/production-plan"       label="Production Plan" icon="▤" collapsed={collapsed} />
             <NavItem to="/commissary-stock"      label="Comm Stock"      icon="▥" collapsed={collapsed} />
@@ -205,7 +208,7 @@ export default function Layout() {
               <NavItem to="/production-templates" label="Prod Templates" icon="⊠" collapsed={collapsed} />
             )}
             {isCommissaryLayout && <>
-              <NavItem to="/orders/history"    label="Order History"     icon="◷" collapsed={collapsed} />
+              <NavItem to="/orders/history"    label="Incoming Orders"   icon="◷" collapsed={collapsed} />
               <NavItem to="/transfers"         label="Transfers"         icon="⇆" collapsed={collapsed} />
               <NavItem to="/inventory"         label="Take Inventory"    icon="⧉" collapsed={collapsed} end />
               <NavItem to="/inventory/history" label="Inventory History" icon="▧" collapsed={collapsed} />

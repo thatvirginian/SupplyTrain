@@ -54,6 +54,7 @@ def register_features(app):
     from features.commissary.production_run_routes import bp as production_run_routes_bp
     from features.commissary.storage_area_routes import bp as storage_area_routes_bp
     from features.commissary.production_plan_routes import bp as production_plan_routes_bp
+    from features.commissary.commissary_dashboard_routes import bp as commissary_dashboard_routes_bp
     from features.operators.operator_routes import bp as operator_routes_bp
     from features.inventory.inventory_template_routes import bp as inventory_template_routes_bp
     from features.inventory.inventory_count_routes import bp as inventory_count_routes_bp
@@ -85,6 +86,7 @@ def register_features(app):
     app.register_blueprint(production_run_routes_bp)
     app.register_blueprint(storage_area_routes_bp)
     app.register_blueprint(production_plan_routes_bp)
+    app.register_blueprint(commissary_dashboard_routes_bp)
     app.register_blueprint(operator_routes_bp)
     app.register_blueprint(inventory_template_routes_bp)
     app.register_blueprint(inventory_count_routes_bp)

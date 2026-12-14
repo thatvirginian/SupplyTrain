@@ -11,6 +11,7 @@ import RecipeDetailPage from './features/recipes/pages/RecipeDetailPage.jsx'
 import PurchaseOrderHistoryPage from './features/purchase_orders/pages/PurchaseOrderHistoryPage.jsx'
 import PurchaseOrderDetailPage from './features/purchase_orders/pages/PurchaseOrderDetailPage.jsx'
 import PickOrderPage               from './features/purchase_orders/pages/PickOrderPage.jsx'
+import CommissaryDashboardPage    from './features/commissary/pages/CommissaryDashboardPage.jsx'
 import DashboardPage from './features/dashboard/pages/DashboardPage.jsx'
 import VendorItemsPage from './features/catalog/pages/VendorItemsPage.jsx'
 import VendorsPage     from './features/catalog/pages/VendorsPage.jsx'
@@ -121,7 +122,7 @@ function App() {
               isAdmin
                 ? <Navigate to="/dashboard" replace />
                 : isCommUser                       // a commissary login, even with a store role too
-                  ? <Navigate to="/production" replace />
+                  ? <Navigate to="/commissary-dashboard" replace />
                   : isGM
                     ? <Navigate to="/dashboard" replace />
                     : <Navigate to="/count-sheets" replace />
@@ -174,6 +175,7 @@ function App() {
             {isCommUser && <>
               <Route path="production"                element={<ProductionHomePage />} />
               <Route path="orders/:id/pick"           element={<PickOrderPage />} />
+              <Route path="commissary-dashboard"      element={<CommissaryDashboardPage />} />
               <Route path="production/run/:runId"     element={<ProductionRunPage />} />
               <Route path="production-plan"           element={<ProductionPlanPage />} />
               <Route path="commissary-stock"          element={<CommissaryStockPage />} />

@@ -9,7 +9,7 @@
 #
 # Endpoints in this file:
 #   GET     /api/purchase-orders                             list_purchase_orders
-#           filters: location_id, vendor_id, status, is_commissary, order_type,
+#           filters: location_id, vendor_id, status (or several, comma separated), is_commissary, order_type,
 #                    date_field=order|delivery, date_from, date_to (inclusive)
 #   GET     /api/purchase-orders/<int:po_id>/pdf             purchase_order_pdf
 #   GET     /api/purchase-orders/<int:po_id>                 get_purchase_order
@@ -127,8 +127,9 @@ def list_purchase_orders():
         filters.append('po.vendor_id = :vendor_id')
         params['vendor_id'] = vendor_id
     if status:
-        filters.append('po.status = :status')
-        params['status'] = status
+        # one status, or several: ?status=open,accepted,picking,picked
+        filters.append('po.status = ANY(:statuses)')
+        params['statuses'] = [x for x in status.split(',') if x]
     if is_comm == 'true':
         filters.append('po.is_commissary = TRUE')
     elif is_comm == 'false':
