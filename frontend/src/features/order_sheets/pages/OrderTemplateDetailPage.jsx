@@ -473,7 +473,7 @@ export default function OrderTemplateDetailPage() {
               <button className="btn btn-secondary" onClick={() => setShowLocations(!showLocations)}>
                 Locations ({template.locations?.length || 0})
               </button>
-              <div className="print-menu-wrap">
+              <div className="print-menu-wrap print-btn">
                 <button className="btn btn-secondary" onClick={() => setShowPrint(v => !v)}
                   disabled={!template.locations?.length}
                   title={template.locations?.length ? 'Print count sheets with each store\'s pars'

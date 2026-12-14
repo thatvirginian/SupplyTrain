@@ -187,7 +187,7 @@ export default function ProductionPlanPage() {
           )}
           <AreaMultiSelect label="Comm Inv" areas={plan?.areas || []}
             value={areaIds.length ? areaIds : (plan?.comm_areas || []).map(a => a.id)} onChange={changeAreas} />
-          <button className="btn btn-secondary btn-sm" disabled={!plan}
+          <button className="btn btn-secondary btn-sm print-btn" disabled={!plan}
             onClick={() => {
               const q = new URLSearchParams({ template_id: templateId, date,
                 ...(isAdmin ? { location_id: locationId } : {}), ...areaParam })

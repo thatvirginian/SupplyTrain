@@ -520,10 +520,10 @@ export default function PurchaseOrderDetailPage() {
               Unscheduled · {orderReasonLabel(order.reason)}
             </span>
           )}
-          <button className="btn btn-secondary" onClick={() => window.open(`/api/purchase-orders/${id}/pdf`, '_blank')}>
+          <button className="btn btn-secondary print-btn" onClick={() => window.open(`/api/purchase-orders/${id}/pdf`, '_blank')}>
             Print PDF
           </button>
-          <button className="btn btn-secondary" onClick={() => window.print()}>Print</button>
+          <button className="btn btn-secondary print-btn" onClick={() => window.print()}>Print</button>
 
           {/* Status transitions */}
           {canAccept && (

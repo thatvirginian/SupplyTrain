@@ -134,7 +134,7 @@ export default function TransferDetailPage() {
         </div>
         <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', flexWrap: 'wrap' }}>
           <span className={`badge ${TRANSFER_STATUS_BADGE[t.status] || 'badge-neutral'}`}>{capitalize(t.status)}</span>
-          <button className="btn btn-secondary" onClick={() => window.print()}>Print</button>
+          <button className="btn btn-secondary print-btn" onClick={() => window.print()}>Print</button>
           {t.can_edit && !editing && <button className="btn btn-secondary" disabled={busy} onClick={startEdit}>Edit</button>}
           {t.can_send && !editing && <button className="btn btn-primary" disabled={busy} onClick={send}>Mark Sent</button>}
           {t.can_reopen && <button className="btn btn-secondary" disabled={busy} onClick={reopen}>Reopen</button>}

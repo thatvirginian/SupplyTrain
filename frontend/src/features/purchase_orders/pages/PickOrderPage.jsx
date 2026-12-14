@@ -84,6 +84,7 @@ export default function PickOrderPage() {
   }
   const complete = (s) => act(`complete-${s.id}`, () => axios.post(sectionUrl(s, 'complete')),
                           `${s.name} complete.`)
+                          .then(ok => ok && setOpen(o => ({ ...o, [s.id]: false })))   // fold it away
   const reopen   = (s) => {
     if (!confirm(`Reopen ${s.name}? It will need to be completed again.`)) return
     act(`reopen-${s.id}`, () => axios.post(sectionUrl(s, 'reopen')), `${s.name} reopened.`)
@@ -236,7 +237,7 @@ export default function PickOrderPage() {
           const expanded = !!open[s.id]
           const mine     = s.state === 'mine'
           return (
-            <div key={s.id} className={`card pick-section state-${s.state}`}>
+            <div key={s.id} className={`card pick-section state-${s.state} ${expanded ? 'is-open' : ''}`}>
               <div className="pick-section-head">
                 <button type="button" className="pick-section-toggle" aria-expanded={expanded}
                   onClick={() => setOpen(o => ({ ...o, [s.id]: !expanded }))}>
@@ -248,7 +249,19 @@ export default function PickOrderPage() {
                   </span>
                 </button>
                 <div className="pick-section-actions">
-                  {stateChip(s)}
+                  {mine && expanded && lines.some(i => !i.picked_at) && (
+                    <span className="pick-foot-hint">{lines.filter(i => !i.picked_at).length} left to mark</span>
+                  )}
+                  {mine ? <>
+                    <button className="btn btn-secondary btn-sm pick-head-btn" disabled={!!busy} onClick={() => save(s)}>
+                      {busy === `release-${s.id}` ? 'Saving…' : 'Save & release'}
+                    </button>
+                    <button className="btn btn-primary btn-sm pick-head-btn" disabled={!!busy || lines.some(i => !i.picked_at)}
+                      title={lines.some(i => !i.picked_at) ? 'Mark every line first' : undefined}
+                      onClick={() => complete(s)}>
+                      {busy === `complete-${s.id}` ? 'Completing…' : 'Complete'}
+                    </button>
+                  </> : stateChip(s)}
                   {canPick && s.state === 'free' && (
                     <button className="btn btn-primary btn-sm" disabled={!!busy} onClick={() => claim(s)}>
                       {busy === `claim-${s.id}` ? 'Claiming…' : 'Claim'}
@@ -266,20 +279,6 @@ export default function PickOrderPage() {
               {expanded && (
                 <div className="pick-lines">
                   {lines.map(i => renderLine(i, mine && order.status === 'picking'))}
-                  {mine && (
-                    <div className="pick-section-foot">
-                      {lines.some(i => !i.picked_at) && (
-                        <span className="pick-foot-hint">{lines.filter(i => !i.picked_at).length} left to mark</span>
-                      )}
-                      <button className="btn btn-secondary" disabled={!!busy} onClick={() => save(s)}>
-                        {busy === `release-${s.id}` ? 'Saving…' : 'Save & release'}
-                      </button>
-                      <button className="btn btn-primary" disabled={!!busy || lines.some(i => !i.picked_at)}
-                        onClick={() => complete(s)}>
-                        {busy === `complete-${s.id}` ? 'Completing…' : 'Complete section'}
-                      </button>
-                    </div>
-                  )}
                 </div>
               )}
             </div>

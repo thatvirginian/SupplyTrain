@@ -542,3 +542,9 @@ select.input {
   .main-content  { overflow-y: auto; }
   .page          { padding: 1rem; }
 }
+
+/* Print buttons: hidden on touch devices (iPads, phones), which never print.
+   (hover: none) + (pointer: coarse) = a finger is the only pointer. */
+@media (hover: none) and (pointer: coarse) {
+  .print-btn { display: none !important; }
+}

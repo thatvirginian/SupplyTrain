@@ -30,7 +30,7 @@
 }
 
 .pick-sections { display: flex; flex-direction: column; gap: 0.75rem; }
-.pick-section  { padding: 0; overflow: hidden; }
+.pick-section  { padding: 0; }   /* no overflow: hidden, it would stop the header sticking */
 .pick-section.state-mine     { border: 2px solid var(--info); }
 .pick-section.state-complete { opacity: 0.85; }
 
@@ -42,7 +42,19 @@
   gap:             0.5rem;
   padding:         0.6rem 1rem;
   background:      var(--bg-raised);
+  border-radius:   var(--radius-md) var(--radius-md) 0 0;
 }
+/* An open section's header (name, count, Save / Complete) stays on screen while
+   its lines scroll by; the page itself scrolls as usual. */
+.pick-section.is-open .pick-section-head {
+  position:      sticky;
+  top:           0;
+  z-index:       2;
+  border-bottom: 1px solid var(--border-light);
+  box-shadow:    0 2px 4px rgba(15, 23, 42, 0.06);
+}
+.pick-section:not(.is-open) .pick-section-head { border-radius: var(--radius-md); }
+.pick-head-btn { min-height: 40px; }
 .pick-section-toggle {
   display:     flex;
   align-items: center;
@@ -111,3 +123,6 @@
   .pick-line { flex-wrap: wrap; }
   .pick-line-controls { width: 100%; justify-content: flex-end; }
 }
+
+/* The signed-in bar is sticky at the top too: sit just under it */
+.main-content:has(.operator-bar) .pick-section.is-open .pick-section-head { top: 41px; }

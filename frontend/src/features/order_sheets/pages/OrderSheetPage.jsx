@@ -292,7 +292,7 @@ export default function OrderSheetPage() {
               onClick={handleSubmit} disabled={submitting || saving}>
               {submitting ? 'Submitting...' : 'Submit'}
             </button>
-            <button className="sheet-btn sheet-btn-secondary"
+            <button className="sheet-btn sheet-btn-secondary print-btn"
               onClick={() => window.open(`/api/sheet-submissions/${submissionId}/pdf`, '_blank')}>
               Print PDF
             </button>
@@ -312,7 +312,7 @@ export default function OrderSheetPage() {
                 Edit Counts in Inventory
               </button>
             )}
-            <button className="sheet-btn sheet-btn-secondary"
+            <button className="sheet-btn sheet-btn-secondary print-btn"
               onClick={() => window.open(`/api/sheet-submissions/${submissionId}/pdf`, '_blank')}>
               Print PDF
             </button>

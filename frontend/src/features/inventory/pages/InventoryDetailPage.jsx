@@ -217,7 +217,7 @@ export default function InventoryDetailPage() {
             </button>
           )}
           <button className="btn btn-secondary" onClick={handleExportCSV}>CSV</button>
-          <button className="btn btn-secondary" onClick={() => window.print()}>Print</button>
+          <button className="btn btn-secondary print-btn" onClick={() => window.print()}>Print</button>
           {isManager && (
             <button className="btn btn-ghost" style={{ color: 'var(--error)' }}
               onClick={handleDelete}>Delete</button>
