@@ -5,7 +5,7 @@
 #
 # Endpoints in this file:
 #   GET     /api/location-vendor-items                list_location_vendor_items
-#   POST    /api/location-vendor-items                set_location_vendor_item
+#   POST    /api/location-vendor-items                set_location_vendor_item  (+ pick_area_id)
 #   DELETE  /api/location-vendor-items/<int:item_id>  delete_location_vendor_item
 # =============================================================================
 
@@ -92,27 +92,42 @@ def set_location_vendor_item():
     """
     Set the vendor item for a product at a location.
     Creates or updates the assignment.
+    pick_area_id (optional): for a commissary vendor item, the storage area of that
+    commissary it is normally picked from (null / '' = Main). It must belong to
+    the vendor's commissary location; any other vendor item clears it.
     """
     data           = request.get_json(force=True)
     location_id    = data.get('location_id')
     product_id     = data.get('product_id')
     vendor_item_id = data.get('vendor_item_id')
+    pick_area_id   = data.get('pick_area_id') or None
 
     if not all([location_id, product_id, vendor_item_id]):
         return jsonify({'error': 'location_id, product_id and vendor_item_id are required'}), 400
 
     try:
         with get_engine().begin() as conn:
+            comm_loc = conn.execute(text("""
+                SELECT v.commissary_location_id FROM vendor_items vi JOIN vendors v ON v.id = vi.vendor_id
+                WHERE vi.id = :vi AND v.is_commissary
+            """), {'vi': vendor_item_id}).scalar()
+            if pick_area_id:
+                ok = comm_loc and conn.execute(text("""
+                    SELECT 1 FROM storage_areas WHERE id = :a AND location_id = :loc
+                """), {'a': int(pick_area_id), 'loc': comm_loc}).fetchone()
+                if not ok:
+                    return jsonify({'error': "That area isn't one of this vendor's commissary areas"}), 400
             result = conn.execute(text("""
                 INSERT INTO location_vendor_items (
-                    location_id, product_id, vendor_item_id,
+                    location_id, product_id, vendor_item_id, pick_area_id,
                     active, created_by
                 ) VALUES (
-                    :location_id, :product_id, :vendor_item_id,
+                    :location_id, :product_id, :vendor_item_id, :pick_area_id,
                     TRUE, :created_by
                 )
                 ON CONFLICT (location_id, product_id) DO UPDATE SET
                     vendor_item_id = EXCLUDED.vendor_item_id,
+                    pick_area_id   = EXCLUDED.pick_area_id,
                     active         = TRUE,
                     updated_at     = NOW()
                 RETURNING id
@@ -120,6 +135,7 @@ def set_location_vendor_item():
                 'location_id':    location_id,
                 'product_id':     product_id,
                 'vendor_item_id': vendor_item_id,
+                'pick_area_id':   int(pick_area_id) if pick_area_id else None,
                 'created_by':     g.user.get('email'),
             })
             row_id = result.fetchone().id

@@ -7,6 +7,9 @@
 //   • SAVE releases the section with its marks kept; COMPLETE needs every line
 //     marked. The last section completed makes the order Picked.
 //   • Once picked, whoever takes it out ships it with their PIN.
+//   • Storage areas: when the commissary vendor is linked to its commissary, each
+//     line says where it comes FROM (the store's Pick from, else Main). "Change"
+//     opens the areas: put the amount under one area, or split it across several.
 // Nothing polls: the screen loads on open, after each action, and on Refresh.
 // Who is acting = the person signed in by PIN on this device (top bar).
 // =============================================================================
@@ -38,6 +41,8 @@ export default function PickOrderPage() {
   const [open,     setOpen]     = useState({})        // section id -> expanded
   const [drafts,   setDrafts]   = useState({})        // item id -> typed amount
   const [savingIt, setSavingIt] = useState({})        // item id -> true
+  const [splitFor, setSplitFor] = useState(null)      // item id whose areas are open
+  const [splitQty, setSplitQty] = useState({})        // area id -> typed amount
 
   const load = useCallback(async () => {
     try {
@@ -101,12 +106,15 @@ export default function PickOrderPage() {
   }
 
   // Mark one line: amount picked (null clears)
-  const mark = async (item, value) => {
-    const v = value === '' || value === null ? null : parseFloat(value)
+  // splits: [{storage_area_id, quantity}] = where it came from (the amount is their total)
+  const mark = async (item, value, splits = null) => {
+    const v = splits ? splits.reduce((t, x) => t + (parseFloat(x.quantity) || 0), 0)
+                     : (value === '' || value === null ? null : parseFloat(value))
     if (v !== null && (isNaN(v) || v < 0)) return
     setSavingIt(p => ({ ...p, [item.id]: true })); setMsg(null)
     try {
-      const res = await axios.put(`/api/purchase-order-items/${item.id}/pick`, { picked_quantity: v })
+      const res = await axios.put(`/api/purchase-order-items/${item.id}/pick`,
+        splits ? { splits } : { picked_quantity: v })
       setData(d => ({ ...d, items: d.items.map(i => i.id !== item.id ? i : {
         ...i,
         order_quantity:    res.data.order_quantity,
@@ -114,8 +122,10 @@ export default function PickOrderPage() {
         is_short:          res.data.is_short,
         picked_by:         res.data.picked_by,
         picked_at:         v === null ? null : new Date().toISOString(),
+        picks:             res.data.picks || [],
       }) }))
       setDrafts(p => { const n = { ...p }; delete n[item.id]; return n })
+      if (splits) setSplitFor(null)
     } catch (e) {
       setMsg({ kind: 'error', text: `${item.product_name}: ${apiError(e, 'not saved')}` })
       if (e?.response?.status === 409) load()
@@ -131,6 +141,7 @@ export default function PickOrderPage() {
   if (!data) return <div className="spinner">Loading…</div>
 
   const { order, sections, items, can_manage, claim_idle_minutes } = data
+  const areas = data.areas || []
   const itemsOf    = (s) => items.filter(i => i.comm_section_id === s.id)
   const doneCount  = sections.filter(s => s.state === 'complete').length
   const markedAll  = items.filter(i => i.picked_at).length
@@ -144,11 +155,56 @@ export default function PickOrderPage() {
     return <span className="pick-chip">Free</span>
   }
 
+  const areaName = (aid) => areas.find(x => x.id === aid)?.name || '?'
+  // Where a line comes from: what was picked (per area), else its default area
+  const fromText = (item) => {
+    if (!areas.length) return null
+    if (item.picked_at && item.picks?.length)
+      return item.picks.length === 1
+        ? `from ${item.picks[0].area_name}`
+        : 'from ' + item.picks.map(p => `${fmt(p.quantity)} ${p.area_name}`).join(' + ')
+    return `from ${areaName(item.default_area_id)}`
+  }
+  const openSplit = (item) => {
+    const start = {}
+    if (item.picked_at && item.picks?.length) item.picks.forEach(p => { start[p.storage_area_id] = fmt(p.quantity) })
+    else start[item.default_area_id] = fmt(drafts[item.id] ?? asked(item))
+    setSplitQty(start); setSplitFor(item.id)
+  }
+
+  const renderSplit = (item) => {
+    const total = areas.reduce((t, ar) => t + (parseFloat(splitQty[ar.id]) || 0), 0)
+    return (
+      <div className="pick-split" role="group" aria-label={`Where ${item.product_name} came from`}>
+        {areas.map(ar => (
+          <label key={ar.id} className="pick-split-row">
+            <span>{ar.name}{ar.id === item.default_area_id ? ' (usual)' : ''}</span>
+            <NumericInput className="input pick-qty" placeholder="0" value={splitQty[ar.id] ?? ''}
+              aria-label={`${item.product_name} from ${ar.name}`}
+              onChange={e => setSplitQty(q => ({ ...q, [ar.id]: e.target.value }))} />
+            <span className="pick-unit">{item.order_unit || ''}</span>
+          </label>
+        ))}
+        <div className="pick-split-foot">
+          <span className="pick-muted">Total {fmt(total)} of {fmt(asked(item))} asked</span>
+          <button type="button" className="btn btn-ghost btn-sm" onClick={() => setSplitFor(null)}>Cancel</button>
+          <button type="button" className="btn btn-primary btn-sm" disabled={savingIt[item.id]}
+            onClick={() => mark(item, null, areas
+              .filter(ar => parseFloat(splitQty[ar.id]) > 0)
+              .map(ar => ({ storage_area_id: ar.id, quantity: parseFloat(splitQty[ar.id]) })))}>
+            Save
+          </button>
+        </div>
+      </div>
+    )
+  }
+
   const renderLine = (item, editable) => {
     const a       = asked(item)
     const marked  = !!item.picked_at
     const draft   = drafts[item.id]
     const value   = draft !== undefined ? draft : (marked ? fmt(item.order_quantity) : '')
+    const from    = fromText(item)
     return (
       <div key={item.id} className={`pick-line ${marked ? 'is-marked' : ''} ${item.is_short ? 'is-short' : ''}`}>
         <div className="pick-line-name">
@@ -158,8 +214,18 @@ export default function PickOrderPage() {
             {marked && <> · {item.is_short ? `short ${fmt(a - num(item.order_quantity))}` : 'picked'} by {item.picked_by}</>}
             {savingIt[item.id] && ' · saving…'}
           </span>
+          {from && (
+            <span className="pick-line-from">
+              {from}
+              {editable && splitFor !== item.id && (
+                <button type="button" className="pick-link" onClick={() => openSplit(item)}
+                  aria-label={`Change where ${item.product_name} comes from`}>Change</button>
+              )}
+            </span>
+          )}
         </div>
-        {editable ? (
+        {editable && splitFor === item.id ? renderSplit(item) : null}
+        {editable && splitFor === item.id ? null : editable ? (
           <div className="pick-line-controls">
             <NumericInput className="input pick-qty" placeholder={fmt(a)} value={value}
               aria-label={`Amount picked of ${item.product_name}`}

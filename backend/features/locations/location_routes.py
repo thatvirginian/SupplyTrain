@@ -35,7 +35,8 @@ def list_locations():
                 store_guid::text AS store_guid,
                 location_name,
                 route,
-                abbreviation
+                abbreviation,
+                is_commissary
             FROM locations
             ORDER BY location_name
         """)).mappings().all()

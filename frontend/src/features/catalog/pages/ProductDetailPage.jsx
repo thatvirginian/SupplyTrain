@@ -172,6 +172,13 @@ export default function ProductDetailPage() {
   // ── Location assignments ──────────────────────────────────────────────────
   const [assigningLocation, setAssigningLocation] = useState(null) // location_id being edited
   const [assignVendorItemId, setAssignVendorItemId] = useState('')
+  const [assignPickAreaId,   setAssignPickAreaId]   = useState('')   // '' = Main
+  // Storage areas a vendor item can be picked from: its vendor's commissary
+  // location's areas (only commissary vendors linked to a location)
+  const areasForItem = (vendorItemId) => {
+    const vi = product?.vendor_items?.find(v => String(v.id) === String(vendorItemId))
+    return (vi && product?.pick_areas?.[String(vi.vendor_id)]) || []
+  }
 
   const handleSetLocationVendorItem = async (locationId, assignmentId) => {
     if (!assignVendorItemId) return
@@ -182,6 +189,7 @@ export default function ProductDetailPage() {
           location_id:    locationId,
           product_id:     id,
           vendor_item_id: parseInt(assignVendorItemId),
+          pick_area_id:   areasForItem(assignVendorItemId).length ? (assignPickAreaId || null) : null,
         })
       } else {
         // Create new
@@ -189,10 +197,12 @@ export default function ProductDetailPage() {
           location_id:    locationId,
           product_id:     id,
           vendor_item_id: parseInt(assignVendorItemId),
+          pick_area_id:   areasForItem(assignVendorItemId).length ? (assignPickAreaId || null) : null,
         })
       }
       setAssigningLocation(null)
       setAssignVendorItemId('')
+      setAssignPickAreaId('')
       fetchProduct()
     } catch (e) {
       console.error('Failed to set location vendor item', e)
@@ -575,11 +585,11 @@ export default function ProductDetailPage() {
                   <div className="location-assignment-info">
                     <span className="section-item-name">{loc.location_name}</span>
                     {assigningLocation === loc.location_id ? (
-                      <div style={{ display: 'flex', gap: '0.4rem', marginTop: '0.35rem', alignItems: 'center' }}>
+                      <div style={{ display: 'flex', gap: '0.4rem', marginTop: '0.35rem', alignItems: 'center', flexWrap: 'wrap' }}>
                         <select className="input"
                           style={{ fontSize: '0.75rem', padding: '0.25rem 0.4rem' }}
                           value={assignVendorItemId} autoFocus
-                          onChange={e => setAssignVendorItemId(e.target.value)}>
+                          onChange={e => { setAssignVendorItemId(e.target.value); setAssignPickAreaId('') }}>
                           <option value="">Select vendor item...</option>
                           {product.vendor_items?.map(v => (
                             <option key={v.id} value={v.id}>
@@ -587,6 +597,15 @@ export default function ProductDetailPage() {
                             </option>
                           ))}
                         </select>
+                        {areasForItem(assignVendorItemId).length > 0 && (
+                          <select className="input" aria-label="Pick from"
+                            style={{ fontSize: '0.75rem', padding: '0.25rem 0.4rem' }}
+                            value={assignPickAreaId} onChange={e => setAssignPickAreaId(e.target.value)}>
+                            {areasForItem(assignVendorItemId).map(a => (
+                              <option key={a.id} value={a.kind === 'main' ? '' : a.id}>Pick from {a.name}</option>
+                            ))}
+                          </select>
+                        )}
                         <button className="btn btn-primary btn-sm"
                           onClick={() => handleSetLocationVendorItem(loc.location_id, loc.assignment_id)}
                           disabled={!assignVendorItemId}>
@@ -603,6 +622,11 @@ export default function ProductDetailPage() {
                           {loc.vendor_name}
                           {loc.vendor_code && ` (${loc.vendor_code})`}
                         </span>
+                        {(product.pick_areas?.[String(loc.vendor_id)] || []).length > 0 && (
+                          <span style={{ color: 'var(--text-secondary)', fontSize: '0.75rem' }}>
+                            Pick from: <b>{loc.pick_area_name || 'Main'}</b>
+                          </span>
+                        )}
                         <span className={`badge ${loc.vendor_item_active ? 'badge-success' : 'badge-error'}`}
                           style={{ fontSize: '0.65rem' }}>
                           {loc.vendor_item_active ? 'Active' : 'Inactive'}
@@ -620,6 +644,7 @@ export default function ProductDetailPage() {
                         onClick={() => {
                           setAssigningLocation(loc.location_id)
                           setAssignVendorItemId(loc.vendor_item_id ? String(loc.vendor_item_id) : '')
+                          setAssignPickAreaId(loc.pick_area_id ? String(loc.pick_area_id) : '')
                         }}>
                         {loc.assignment_id ? 'Change' : 'Assign'}
                       </button>

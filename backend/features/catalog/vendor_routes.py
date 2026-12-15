@@ -38,6 +38,9 @@ bp = Blueprint('vendor_routes', __name__, url_prefix='/api')
 #   item_count             every item, any status
 VENDOR_COLUMNS = """
     v.id, v.name, v.external_id, v.central_id, v.active, v.is_commissary, v.notes,
+    v.commissary_location_id,
+    (SELECT l.location_name FROM locations l
+      WHERE l.store_guid::text = v.commissary_location_id)                        AS commissary_location_name,
     (SELECT COUNT(*) FROM vendor_items vi WHERE vi.vendor_id = v.id)              AS item_count,
     (SELECT COUNT(DISTINCT lvi.vendor_item_id)
        FROM location_vendor_items lvi JOIN vendor_items vi ON vi.id = lvi.vendor_item_id
@@ -80,6 +83,8 @@ def _unique_error(e):
         return 'Another vendor already has that external ID.'
     if 'vendors_central_id_key' in msg:
         return 'Another vendor already has that central ID.'
+    if 'vendors_commissary_location_unique' in msg:
+        return 'Another vendor is already linked to that commissary location (one vendor per commissary).'
     return 'That vendor clashes with an existing one.'
 
 
@@ -145,7 +150,11 @@ def create_vendor():
 @bp.route('/vendors/<int:vendor_id>', methods=['PUT'])
 @admin_required
 def update_vendor(vendor_id):
-    """Update any of: name, external_id, central_id, is_commissary, notes, active."""
+    """
+    Update any of: name, external_id, central_id, is_commissary, notes, active,
+    commissary_location_id (a commissary vendor's commissary location: its storage
+    areas are where its items are picked from; one vendor per location; '' clears).
+    """
     data = request.get_json(force=True) or {}
 
     sets, params = [], {'id': vendor_id}
@@ -163,11 +172,27 @@ def update_vendor(vendor_id):
         if col in data:
             sets.append(f'{col} = :{col}')
             params[col] = bool(data.get(col))
+    link = _clean(data.get('commissary_location_id')) if 'commissary_location_id' in data else ...
+    if 'is_commissary' in data and not data.get('is_commissary'):
+        link = None                          # not a commissary any more: no commissary location
+    if link is not ...:
+        sets.append('commissary_location_id = :commissary_location_id')
+        params['commissary_location_id'] = link
     if not sets:
         return jsonify({'error': 'Nothing to update'}), 400
 
     try:
         with get_engine().begin() as conn:
+            if link:
+                ok = conn.execute(text("""
+                    SELECT 1 FROM locations WHERE store_guid::text = :lid AND is_commissary
+                """), {'lid': link}).fetchone()
+                if not ok:
+                    return jsonify({'error': 'That location is not a commissary'}), 400
+                is_comm = data['is_commissary'] if 'is_commissary' in data else conn.execute(
+                    text("SELECT is_commissary FROM vendors WHERE id = :id"), {'id': vendor_id}).scalar()
+                if not is_comm:
+                    return jsonify({'error': 'Only a commissary vendor has a commissary location'}), 400
             result = conn.execute(text(f"""
                 UPDATE vendors SET {', '.join(sets)}, updated_at = now()
                 WHERE id = :id

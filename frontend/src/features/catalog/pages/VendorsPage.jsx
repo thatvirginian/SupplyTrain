@@ -25,12 +25,22 @@ function CountLink({ n, title, to, navigate }) {
   return <button className="al-count-link" title={title} onClick={() => navigate(to)}>{n}</button>
 }
 
-const EMPTY = { name: '', external_id: '', central_id: '', is_commissary: false, notes: '', active: true }
+const EMPTY = { name: '', external_id: '', central_id: '', is_commissary: false, notes: '', active: true,
+                commissary_location_id: '' }
 
 function VendorDialog({ vendor, onClose, onSaved }) {
   const isNew = !vendor.id
   const [form,  setForm]  = useState({ ...EMPTY, ...vendor,
-    external_id: vendor.external_id || '', central_id: vendor.central_id || '', notes: vendor.notes || '' })
+    external_id: vendor.external_id || '', central_id: vendor.central_id || '', notes: vendor.notes || '',
+    commissary_location_id: vendor.commissary_location_id || '' })
+  // Commissary locations (Toast locations flagged commissary): a commissary
+  // vendor IS one of them; its storage areas are where its items are picked from
+  const [commLocations, setCommLocations] = useState([])
+  useEffect(() => {
+    axios.get('/api/locations')
+      .then(res => setCommLocations((res.data || []).filter(l => l.is_commissary)))
+      .catch(() => setCommLocations([]))
+  }, [])
   const [error, setError] = useState(null)
   const [busy,  setBusy]  = useState(false)
   const set = (k) => (e) => setForm(f => ({ ...f, [k]: e.target.type === 'checkbox' ? e.target.checked : e.target.value }))
@@ -44,8 +54,13 @@ function VendorDialog({ vendor, onClose, onSaved }) {
       is_commissary: form.is_commissary, notes: form.notes, active: form.active,
     }
     try {
-      if (isNew) await axios.post('/api/vendors', body)
-      else       await axios.put(`/api/vendors/${vendor.id}`, body)
+      const link = form.is_commissary ? (form.commissary_location_id || '') : ''
+      if (isNew) {
+        const res = await axios.post('/api/vendors', body)
+        if (link) await axios.put(`/api/vendors/${res.data.id}`, { commissary_location_id: link })
+      } else {
+        await axios.put(`/api/vendors/${vendor.id}`, { ...body, commissary_location_id: link })
+      }
       onSaved()
     } catch (e) {
       setError(e.response?.data?.error || 'Could not save the vendor.')
@@ -88,6 +103,20 @@ function VendorDialog({ vendor, onClose, onSaved }) {
             </label>
             <p className="al-hint">Orders to a commissary vendor go to the commissary to accept and ship.</p>
           </div>
+          {form.is_commissary && (
+            <div className="form-group">
+              <label className="form-label" htmlFor="vendor-comm-loc">Commissary location</label>
+              <select id="vendor-comm-loc" className="input" value={form.commissary_location_id}
+                onChange={set('commissary_location_id')}>
+                <option value="">Not linked</option>
+                {commLocations.map(l => <option key={l.store_guid} value={l.store_guid}>{l.location_name}</option>)}
+              </select>
+              <p className="al-hint">
+                Which commissary this vendor is. Its storage areas (Main, the marts…) are where this
+                vendor's items are picked from. One vendor per commissary.
+              </p>
+            </div>
+          )}
           {!isNew && (
             <div className="form-group">
               <label className="al-check">
@@ -199,6 +228,9 @@ export default function VendorsPage() {
                     <span className="al-name">{v.name}</span>
                     <span className="al-badges">
                       {v.is_commissary && <span className="badge badge-info">commissary</span>}
+                      {v.is_commissary && v.commissary_location_name && (
+                        <span className="al-sub" style={{ marginLeft: '0.35rem' }}>→ {v.commissary_location_name}</span>
+                      )}
                       {!v.active && <span className="badge badge-neutral">inactive</span>}
                     </span>
                     {v.notes && <div className="al-sub">{v.notes}</div>}

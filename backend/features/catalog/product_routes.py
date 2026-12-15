@@ -262,21 +262,40 @@ def get_product(product_id):
                 vi.name             AS vendor_item_name,
                 vi.vendor_code,
                 vi.active           AS vendor_item_active,
-                v.name              AS vendor_name
+                v.id                AS vendor_id,
+                v.name              AS vendor_name,
+                lvi.pick_area_id,
+                sa.name             AS pick_area_name
             FROM locations l
             LEFT JOIN location_vendor_items lvi
                 ON lvi.location_id = l.store_guid::text
                 AND lvi.product_id = :id
             LEFT JOIN vendor_items vi ON lvi.vendor_item_id = vi.id
             LEFT JOIN vendors v       ON vi.vendor_id       = v.id
+            LEFT JOIN storage_areas sa ON sa.id = lvi.pick_area_id
             ORDER BY l.location_name
         """), {'id': product_id}).mappings().all()
+
+        # Commissary vendors linked to a commissary location: the areas their
+        # items can be picked from ({vendor_id: [{id, name, kind}]})
+        pick_areas = {}
+        for r in conn.execute(text("""
+            SELECT v.id AS vendor_id, sa.id, sa.name, sa.kind
+            FROM vendors v
+            JOIN storage_areas sa ON sa.location_id = v.commissary_location_id AND sa.active
+            WHERE v.is_commissary
+              AND v.id IN (SELECT vendor_id FROM vendor_items WHERE product_id = :id)
+            ORDER BY v.id, (sa.kind = 'main') DESC, sa.sort_order, lower(sa.name)
+        """), {'id': product_id}).mappings().all():
+            pick_areas.setdefault(r['vendor_id'], []).append(
+                {'id': r['id'], 'name': r['name'], 'kind': r['kind']})
 
     result = dict(product)
     result['vendor_items']          = [dict(v) for v in vendor_items]
     result['unit_conversions']      = [dict(u) for u in unit_convs]
     result['used_in_recipes']       = [dict(r) for r in recipes]
     result['location_assignments']  = [dict(l) for l in location_assignments]
+    result['pick_areas']            = {str(k): v for k, v in pick_areas.items()}
 
     # Units this product can be SHOWN in on inventories: the base unit, plus any
     # unit with a direct conversion to it (product-specific or global).

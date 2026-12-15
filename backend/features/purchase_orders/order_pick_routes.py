@@ -27,6 +27,13 @@
 # store and its receiving see), the store's amount stays in original_quantity,
 # is_short = picked less than asked. Clearing a mark puts the asked amount back.
 #
+# Storage areas (Dec 15): when the order's commissary vendor is linked to its
+# commissary location (vendors.commissary_location_id), each line comes FROM an
+# area of that commissary: the store's assignment's pick_area_id, else Main. The
+# picker can change it or split the line across areas; where it came from is kept
+# in purchase_order_item_picks (one row per area, line unit + base). Not linked:
+# no areas, picking works as before.
+#
 # Endpoints in this file:
 #   GET   /api/purchase-orders/<po_id>/pick                       get_pick_view
 #   POST  /api/purchase-orders/<po_id>/sections/<sid>/claim       claim_section
@@ -46,6 +53,7 @@ from core.operators import (
     IDLE_MINUTES, signer_for, record_signoff, OperatorRequired, operator_required_response,
 )
 from core.units import load_base_units, load_conversion_map, base_factor
+from features.commissary.storage_areas import list_areas
 
 logger = logging.getLogger(__name__)
 
@@ -84,7 +92,7 @@ def _signer(conn):
 
 def _load_order(conn, po_id, lock=False):
     po = conn.execute(text(f"""
-        SELECT id, location_id, status, is_commissary
+        SELECT id, location_id, status, is_commissary, vendor_id
         FROM purchase_orders WHERE id = :id {'FOR UPDATE' if lock else ''}
     """), {'id': po_id}).mappings().fetchone()
     if not po:
@@ -92,6 +100,30 @@ def _load_order(conn, po_id, lock=False):
     if not po['is_commissary']:
         raise PickError('Only commissary orders are picked here')
     return po
+
+
+def _pick_areas(conn, po):
+    """The storage areas this order can be picked from ([] when its vendor isn't linked)."""
+    loc = conn.execute(text("""
+        SELECT commissary_location_id FROM vendors WHERE id = :v AND is_commissary
+    """), {'v': po['vendor_id']}).scalar()
+    if not loc:
+        return None, []
+    return loc, list_areas(conn, loc)
+
+
+def _default_areas(conn, po, areas):
+    """{product_id: area id} from the store's assignments; other products: Main."""
+    ids = {a['id'] for a in areas}
+    main = next((a['id'] for a in areas if a['kind'] == 'main'), areas[0]['id'] if areas else None)
+    rows = conn.execute(text("""
+        SELECT i.product_id, lvi.pick_area_id
+        FROM purchase_order_items i
+        JOIN location_vendor_items lvi ON lvi.location_id = :loc AND lvi.product_id = i.product_id
+        WHERE i.purchase_order_id = :po AND lvi.pick_area_id IS NOT NULL
+    """), {'loc': po['location_id'], 'po': po['id']}).fetchall()
+    chosen = {r[0]: r[1] for r in rows if r[1] in ids}
+    return chosen, main
 
 
 def ensure_sections(conn, po_id):
@@ -229,6 +261,27 @@ def get_pick_view(po_id):
                 WHERE i.purchase_order_id = :id
                 ORDER BY i.product_name
             """), {'id': po_id}).mappings().all()
+            items = [dict(i) for i in items]
+
+            # Storage areas: where each line comes from, and where it did
+            _, areas = _pick_areas(conn, po)
+            if areas:
+                chosen, main = _default_areas(conn, po, areas)
+                picks = {}
+                for r in conn.execute(text("""
+                    SELECT p.purchase_order_item_id, p.storage_area_id, sa.name AS area_name, p.quantity
+                    FROM purchase_order_item_picks p
+                    JOIN purchase_order_items i ON i.id = p.purchase_order_item_id
+                    JOIN storage_areas sa ON sa.id = p.storage_area_id
+                    WHERE i.purchase_order_id = :id
+                    ORDER BY sa.kind = 'main' DESC, sa.sort_order, lower(sa.name)
+                """), {'id': po_id}).mappings().all():
+                    picks.setdefault(r['purchase_order_item_id'], []).append(
+                        {'storage_area_id': r['storage_area_id'], 'area_name': r['area_name'],
+                         'quantity': r['quantity']})
+                for i in items:
+                    i['default_area_id'] = chosen.get(i['product_id'], main)
+                    i['picks'] = picks.get(i['id'], [])
 
         out_sections = []
         for s in sections:
@@ -244,7 +297,8 @@ def get_pick_view(po_id):
         return jsonify({
             'order':      dict(order),
             'sections':   out_sections,
-            'items':      [dict(i) for i in items],
+            'items':      items,
+            'areas':      [{'id': a['id'], 'name': a['name'], 'kind': a['kind']} for a in areas],
             'signed_in':  signer['name'] if signer else None,
             'can_manage': _is_manager(),
             'claim_idle_minutes': CLAIM_IDLE_MINUTES,
@@ -412,10 +466,25 @@ def pick_item(item_id):
     """
     {picked_quantity: n} marks the line picked with n (in the line's unit);
     {picked_quantity: null} clears the mark. Only the section's holder.
+    With storage areas: n comes from the line's default area, or
+    {splits: [{storage_area_id, quantity}, ...]} says where it came from (the
+    picked amount is then their total).
     """
-    data = request.get_json(force=True) or {}
-    raw  = data.get('picked_quantity')
-    qty  = None
+    data   = request.get_json(force=True) or {}
+    raw    = data.get('picked_quantity')
+    splits = data.get('splits')
+    qty    = None
+    if splits is not None:
+        try:
+            splits = [{'storage_area_id': int(x['storage_area_id']), 'quantity': float(x.get('quantity') or 0)}
+                      for x in splits]
+        except (TypeError, ValueError, KeyError):
+            return jsonify({'error': 'Each area needs a number'}), 400
+        if any(x['quantity'] < 0 for x in splits):
+            return jsonify({'error': 'Picked amount cannot be negative'}), 400
+        if len({x['storage_area_id'] for x in splits}) != len(splits):
+            return jsonify({'error': 'An area is listed twice'}), 400
+        raw = sum(x['quantity'] for x in splits)
     if raw not in (None, ''):
         try:
             qty = float(raw)
@@ -475,7 +544,38 @@ def pick_item(item_id):
                    'marked': qty is not None, 'name': signer['name']})
             conn.execute(text("UPDATE comm_order_sections SET claim_seen_at = NOW() WHERE id = :sid"),
                          {'sid': sec['id']})
-        return jsonify({'status': 'ok', 'order_quantity': new_qty,
+
+            # Where it came from (orders whose commissary vendor has areas)
+            _, areas = _pick_areas(conn, po)
+            conn.execute(text("DELETE FROM purchase_order_item_picks WHERE purchase_order_item_id = :id"),
+                         {'id': item_id})
+            if areas and qty is not None:
+                ids = {a['id'] for a in areas}
+                if splits is None:
+                    chosen, main = _default_areas(conn, po, areas)
+                    splits = [{'storage_area_id': chosen.get(item['product_id'], main), 'quantity': qty}]
+                bad = [x for x in splits if x['storage_area_id'] not in ids]
+                if bad:
+                    raise PickError("That area isn't one of this commissary's areas")
+                for x in splits:
+                    if x['quantity'] <= 0:
+                        continue
+                    conn.execute(text("""
+                        INSERT INTO purchase_order_item_picks
+                            (purchase_order_item_id, storage_area_id, quantity, unit_id,
+                             base_quantity, base_unit_id, picked_by)
+                        VALUES (:item, :area, :q, :unit, :bq, :bu, :by)
+                    """), {'item': item_id, 'area': x['storage_area_id'], 'q': x['quantity'],
+                           'unit': item['order_unit_id'],
+                           'bq': round(x['quantity'] * f, 4) if f is not None else None,
+                           'bu': bu if f is not None else None, 'by': signer['name']})
+            saved_picks = [dict(r) for r in conn.execute(text("""
+                SELECT p.storage_area_id, sa.name AS area_name, p.quantity
+                FROM purchase_order_item_picks p JOIN storage_areas sa ON sa.id = p.storage_area_id
+                WHERE p.purchase_order_item_id = :id
+                ORDER BY sa.kind = 'main' DESC, sa.sort_order, lower(sa.name)
+            """), {'id': item_id}).mappings().all()]
+        return jsonify({'status': 'ok', 'picks': saved_picks, 'order_quantity': new_qty,
                         'is_short': qty is not None and qty < asked, 'picked_by': signer['name'] if qty is not None else None})
     except OperatorRequired:
         return operator_required_response()
