@@ -16,8 +16,9 @@
 # after an action, or on Refresh.
 #
 # A claim with no pick for CLAIM_IDLE_MINUTES (the PIN session's idle time) is
-# free again; its marks stay. A commissary GM or admin can release a claim or
-# reopen a completed section.
+# free again; its marks stay. Only an admin can release someone else's claim or
+# reopen a completed section (Dec 15: kept from commissary GMs until the
+# commissary's permissions are settled; the shared tablet login has commissary_gm).
 #
 # Who: the person signed in by PIN on this device (core/operators.signer_for);
 # a personal login signs as its email. The login decides what is allowed.
@@ -29,9 +30,9 @@
 # Endpoints in this file:
 #   GET   /api/purchase-orders/<po_id>/pick                       get_pick_view
 #   POST  /api/purchase-orders/<po_id>/sections/<sid>/claim       claim_section
-#   POST  /api/purchase-orders/<po_id>/sections/<sid>/release     release_section   (holder = Save; GM/admin = force)
+#   POST  /api/purchase-orders/<po_id>/sections/<sid>/release     release_section   (holder = Save; admin = force)
 #   POST  /api/purchase-orders/<po_id>/sections/<sid>/complete    complete_section
-#   POST  /api/purchase-orders/<po_id>/sections/<sid>/reopen      reopen_section    (GM/admin)
+#   POST  /api/purchase-orders/<po_id>/sections/<sid>/reopen      reopen_section    (admin)
 #   PUT   /api/purchase-order-items/<item_id>/pick                pick_item         {picked_quantity | null}
 # =============================================================================
 
@@ -39,7 +40,7 @@ from flask import Blueprint, jsonify, request, g
 from sqlalchemy import text
 import logging
 
-from core.auth import ADMIN, COMM_GM, _has_role, comm_required, _get_user_location
+from core.auth import ADMIN, _has_role, comm_required, _get_user_location
 from core.database import get_engine
 from core.operators import (
     IDLE_MINUTES, signer_for, record_signoff, OperatorRequired, operator_required_response,
@@ -66,7 +67,8 @@ def _err(e):
 
 
 def _is_manager():
-    return _has_role(ADMIN, COMM_GM)
+    """Who may release someone else's section or reopen a completed one: admins only for now."""
+    return _has_role(ADMIN)
 
 
 # ── who ───────────────────────────────────────────────────────────────────────
@@ -298,7 +300,7 @@ def claim_section(po_id, section_id):
 @bp.route('/purchase-orders/<int:po_id>/sections/<int:section_id>/release', methods=['POST'])
 @comm_required
 def release_section(po_id, section_id):
-    """The holder's Save (marks kept, section free for anyone), or a GM/admin freeing it."""
+    """The holder's Save (marks kept, section free for anyone), or an admin freeing it."""
     try:
         with get_engine().begin() as conn:
             _load_order(conn, po_id, lock=True)
@@ -308,7 +310,7 @@ def release_section(po_id, section_id):
                 return jsonify({'status': 'ok'})            # already free
             mine = sec['claimed_key'] == me
             if not mine and sec['held'] and not _is_manager():
-                raise PickError(f'{sec["claimed_by"]} has {sec["name"]}; only they or a commissary GM can release it', 403)
+                raise PickError(f'{sec["claimed_by"]} has {sec["name"]}; only they or an admin can release it', 403)
             conn.execute(text("""
                 UPDATE comm_order_sections SET
                     claimed_by = NULL, claimed_key = NULL, claimed_at = NULL, claim_seen_at = NULL
@@ -376,9 +378,9 @@ def complete_section(po_id, section_id):
 @bp.route('/purchase-orders/<int:po_id>/sections/<int:section_id>/reopen', methods=['POST'])
 @comm_required
 def reopen_section(po_id, section_id):
-    """GM/admin: a completed section back to open (marks kept); a picked order back to picking."""
+    """Admin: a completed section back to open (marks kept); a picked order back to picking."""
     if not _is_manager():
-        return jsonify({'error': 'Only a commissary GM or admin can reopen a section'}), 403
+        return jsonify({'error': 'Only an admin can reopen a section'}), 403
     try:
         with get_engine().begin() as conn:
             po = _load_order(conn, po_id, lock=True)
@@ -437,7 +439,7 @@ def pick_item(item_id):
             signer, me = _signer(conn)
             sec = _load_section(conn, po['id'], item['comm_section_id'])
             if sec['completed_at']:
-                raise PickError(f'{sec["name"]} is complete; a commissary GM can reopen it', 409)
+                raise PickError(f'{sec["name"]} is complete; an admin can reopen it', 409)
             if sec['claimed_key'] != me:
                 raise PickError(f'{sec["claimed_by"]} has {sec["name"]}' if sec['held'] and sec['claimed_key']
                                 else f'Claim {sec["name"]} first', 409)
