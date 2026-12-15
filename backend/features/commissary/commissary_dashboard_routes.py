@@ -9,7 +9,8 @@
 # link, so stale orders don't clutter the day.
 #
 #   counts      commissary orders open / accepted / picking / picked due today or
-#               tomorrow, shipped today (shipped_at, local day STORE_TIMEZONE)
+#               tomorrow, shipped today (shipped / fulfilled now, shipped_at on the
+#               local day STORE_TIMEZONE; a reopened order keeps its old shipped_at)
 #   picking     orders being picked, with each section's state
 #   ready       picked orders (ship from the dashboard)
 #   to_accept   open orders (accept from the dashboard)
@@ -88,7 +89,8 @@ def get_commissary_dashboard():
             """), {'today': today}).fetchone()
             counts['shipped_today'] = conn.execute(text("""
                 SELECT COUNT(*) FROM purchase_orders
-                WHERE is_commissary = TRUE AND shipped_at IS NOT NULL
+                WHERE is_commissary = TRUE AND status IN ('shipped', 'fulfilled')
+                  AND shipped_at IS NOT NULL
                   AND (shipped_at AT TIME ZONE :tz)::date = :today
             """), {'tz': STORE_TZ, 'today': today}).scalar()
 
