@@ -53,7 +53,8 @@ def _order_rows(conn, status, today, tomorrow, limit=LIST_LIMIT):
     rows = conn.execute(text(f"""
         SELECT po.id, po.status, po.location_id, l.location_name, po.order_type, po.reason,
                po.expected_date, po.order_date, po.picked_at, {DUE} AS due,
-               COUNT(i.id)                        AS line_count,
+               COUNT(i.id) FILTER (WHERE COALESCE(i.original_quantity, i.order_quantity, 0) > 0)
+                                                  AS line_count,     -- lines the store asked for
                COUNT(*) FILTER (WHERE i.is_short) AS short_count,
                COUNT(*) OVER ()                   AS total
         FROM purchase_orders po

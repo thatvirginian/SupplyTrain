@@ -43,6 +43,11 @@
 # count yet, or a unit with no conversion, is not stopped either (nothing to
 # check against).
 #
+# Lines the store asked NONE of (asked = original_quantity, else order_quantity,
+# is 0) are not picked (Dec 15): they can't be marked, Complete doesn't wait on
+# them, they aren't counted, and a section with only such lines doesn't count
+# toward the order being picked. Extra for a store goes on a separate order.
+#
 # Endpoints in this file:
 #   GET   /api/purchase-orders/<po_id>/pick                       get_pick_view
 #   POST  /api/purchase-orders/<po_id>/sections/<sid>/claim       claim_section
@@ -70,6 +75,8 @@ logger = logging.getLogger(__name__)
 bp = Blueprint('order_pick_routes', __name__, url_prefix='/api')
 
 CLAIM_IDLE_MINUTES = IDLE_MINUTES
+# A line the store actually asked for (alias i = purchase_order_items)
+ASKED = "COALESCE(i.original_quantity, i.order_quantity, 0) > 0"
 PICK_STATUSES      = ('accepted', 'picking', 'picked')
 
 
@@ -250,8 +257,8 @@ def set_order_pick_status(conn, po_id):
     left = conn.execute(text("""
         SELECT COUNT(*) FROM comm_order_sections s
         WHERE s.purchase_order_id = :id AND s.completed_at IS NULL
-          AND EXISTS (SELECT 1 FROM purchase_order_items i WHERE i.comm_section_id = s.id)
-    """), {'id': po_id}).scalar()
+          AND EXISTS (SELECT 1 FROM purchase_order_items i WHERE i.comm_section_id = s.id AND {ASKED})
+    """.format(ASKED=ASKED)), {'id': po_id}).scalar()
     if left == 0:
         conn.execute(text("""
             UPDATE purchase_orders SET status = 'picked', picked_at = NOW(), updated_at = NOW()
@@ -319,15 +326,16 @@ def get_pick_view(po_id):
                        s.completed_by, s.completed_at,
                        (s.claimed_key IS NOT NULL
                         AND s.claim_seen_at >= NOW() - make_interval(mins => :idle)) AS held,
-                       COUNT(i.id)                  AS line_count,
-                       COUNT(i.picked_at)           AS picked_count,
-                       COUNT(*) FILTER (WHERE i.is_short) AS short_count
+                       COUNT(i.id) FILTER (WHERE {ASKED})                      AS line_count,
+                       COUNT(i.picked_at) FILTER (WHERE {ASKED})               AS picked_count,
+                       COUNT(*) FILTER (WHERE i.is_short AND {ASKED})          AS short_count,
+                       COUNT(*) FILTER (WHERE NOT ({ASKED}))                   AS zero_count
                 FROM comm_order_sections s
                 JOIN purchase_order_items i ON i.comm_section_id = s.id
                 WHERE s.purchase_order_id = :id
                 GROUP BY s.id
                 ORDER BY s.sort_order, s.name
-            """), {'id': po_id, 'idle': CLAIM_IDLE_MINUTES}).mappings().all()
+            """.format(ASKED=ASKED)), {'id': po_id, 'idle': CLAIM_IDLE_MINUTES}).mappings().all()
 
             items = conn.execute(text("""
                 SELECT i.id, i.product_id, i.product_name, i.comm_section_id,
@@ -481,10 +489,10 @@ def complete_section(po_id, section_id):
                 raise PickError(f'Claim {sec["name"]} first' if not sec['held']
                                 else f'{sec["claimed_by"]} has {sec["name"]}', 409)
             left = conn.execute(text("""
-                SELECT product_name FROM purchase_order_items
-                WHERE comm_section_id = :sid AND picked_at IS NULL
-                ORDER BY product_name
-            """), {'sid': section_id}).scalars().all()
+                SELECT i.product_name FROM purchase_order_items i
+                WHERE i.comm_section_id = :sid AND i.picked_at IS NULL AND {ASKED}
+                ORDER BY i.product_name
+            """.format(ASKED=ASKED)), {'sid': section_id}).scalars().all()
             if left:
                 raise PickError(f'{len(left)} line{"" if len(left) == 1 else "s"} not marked yet: '
                                 + ', '.join(left[:5]) + ('…' if len(left) > 5 else ''), 400, unmarked=left)
@@ -595,6 +603,9 @@ def pick_item(item_id):
 
             asked = float(item['original_quantity'] if item['original_quantity'] is not None
                           else item['order_quantity'])
+            if asked <= 0 and qty is not None:
+                raise PickError('The store asked for none of this, so it is not picked. '
+                                'Extra for the store goes on a separate order.')
             new_qty = asked if qty is None else qty
             base_units = load_base_units(conn, [item['product_id']])
             bu = base_units.get(item['product_id'])

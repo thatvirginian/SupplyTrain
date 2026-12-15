@@ -15,6 +15,8 @@
 //   • A pick may not take a SITE below zero: the server refuses it and this page
 //     offers its split instead (what the site has + the rest from Main, or all
 //     from Main when the site has none). Main is never stopped.
+//   • Lines the store asked NONE of are hidden ("3 lines with nothing asked ·
+//     Show"), can't be marked and don't count; Complete doesn't wait on them.
 // Nothing polls: the screen loads on open, after each action, and on Refresh.
 // Who is acting = the person signed in by PIN on this device (top bar).
 // =============================================================================
@@ -50,6 +52,7 @@ export default function PickOrderPage() {
   const [splitFor, setSplitFor] = useState(null)      // item id whose areas are open
   const [splitQty, setSplitQty] = useState({})        // area id -> typed amount
   const [confirmBox, ask]       = useConfirm()        // in-page "are you sure" (iPad-safe)
+  const [showZero, setShowZero] = useState({})        // section id -> show the lines asked 0
 
   const load = useCallback(async () => {
     try {
@@ -177,9 +180,15 @@ export default function PickOrderPage() {
 
   const { order, sections, items, can_manage, claim_idle_minutes } = data
   const areas = data.areas || []
-  const itemsOf    = (s) => items.filter(i => i.comm_section_id === s.id)
-  const doneCount  = sections.filter(s => s.state === 'complete').length
-  const markedAll  = items.filter(i => i.picked_at).length
+  // Lines the store asked none of are not picked: hidden (Show per section),
+  // never marked, not counted. A section with only such lines isn't shown.
+  const isZero     = (i) => !(asked(i) > 0)
+  const realItems  = items.filter(i => !isZero(i))
+  const itemsOf    = (s) => realItems.filter(i => i.comm_section_id === s.id)
+  const zerosOf    = (s) => items.filter(i => i.comm_section_id === s.id && isZero(i))
+  const shownSecs  = sections.filter(s => itemsOf(s).length > 0)
+  const doneCount  = shownSecs.filter(s => s.state === 'complete').length
+  const markedAll  = realItems.filter(i => i.picked_at).length
   const canPick    = ['accepted', 'picking'].includes(order.status)
   const isPicked   = order.status === 'picked'
 
@@ -335,10 +344,10 @@ export default function PickOrderPage() {
 
       <div className="card pick-progress">
         <div className="pick-progress-text">
-          <b>{doneCount} of {sections.length}</b> sections complete · <b>{markedAll} of {items.length}</b> lines marked
+          <b>{doneCount} of {shownSecs.length}</b> sections complete · <b>{markedAll} of {realItems.length}</b> lines marked
         </div>
-        <div className="pick-bar" role="img" aria-label={`${doneCount} of ${sections.length} sections complete`}>
-          <div className="pick-bar-fill" style={{ width: `${sections.length ? (doneCount / sections.length) * 100 : 0}%` }} />
+        <div className="pick-bar" role="img" aria-label={`${doneCount} of ${shownSecs.length} sections complete`}>
+          <div className="pick-bar-fill" style={{ width: `${shownSecs.length ? (doneCount / shownSecs.length) * 100 : 0}%` }} />
         </div>
         {order.status === 'accepted' && <p className="pick-hint">Claim a section to start picking.</p>}
         {canPick && <p className="pick-hint">A section nobody has touched for {claim_idle_minutes} minutes is free again; its marks stay.</p>}
@@ -354,8 +363,9 @@ export default function PickOrderPage() {
       </div>
 
       <div className="pick-sections">
-        {sections.map(s => {
+        {shownSecs.map(s => {
           const lines    = itemsOf(s)
+          const zeros    = zerosOf(s)
           const expanded = !!open[s.id]
           const mine     = s.state === 'mine'
           return (
@@ -401,6 +411,23 @@ export default function PickOrderPage() {
               {expanded && (
                 <div className="pick-lines">
                   {lines.map(i => renderLine(i, mine && order.status === 'picking'))}
+                  {zeros.length > 0 && (
+                    <div className="pick-zero-toggle">
+                      <span>{zeros.length} line{zeros.length === 1 ? '' : 's'} with nothing asked</span>
+                      <button type="button" className="pick-link"
+                        onClick={() => setShowZero(z => ({ ...z, [s.id]: !z[s.id] }))}>
+                        {showZero[s.id] ? 'Hide' : 'Show'}
+                      </button>
+                    </div>
+                  )}
+                  {showZero[s.id] && zeros.map(i => (
+                    <div key={i.id} className="pick-line is-zero">
+                      <div className="pick-line-name">
+                        <span className="pick-line-product">{i.product_name}</span>
+                        <span className="pick-line-meta">Store asked for none · not picked</span>
+                      </div>
+                    </div>
+                  ))}
                 </div>
               )}
             </div>
