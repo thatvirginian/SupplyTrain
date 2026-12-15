@@ -58,6 +58,27 @@ export default function InventoryCountSheetPage() {
     setEntries(e => ({ ...e, [`${productId}_${unitId}`]: value }))
   }
 
+  // ── Paste cascade: paste a column (Excel, a list of numbers) and fill down ──
+  // Same as the order count sheets: the first value goes in the box pasted
+  // into, the next in the next box down (sections in order; folded sections
+  // are skipped), and so on. Non-numbers are skipped, keeping their place.
+  const handlePaste = (e, productId, unitId) => {
+    const text = e.clipboardData.getData('text')
+    const values = text.split(/\r\n|\r|\n|\t/).map(v => v.trim()).filter(v => v !== '')
+    if (values.length <= 1) return
+    e.preventDefault()
+    const inputs = Array.from(document.querySelectorAll('.sheet-count-input'))
+    const startIdx = inputs.findIndex(el => el.dataset.key === `${productId}_${unitId}`)
+    if (startIdx === -1) return
+    const next = {}
+    values.forEach((val, i) => {
+      const input = inputs[startIdx + i]
+      if (!input || !input.dataset.key || !/^-?\d*\.?\d*$/.test(val)) return
+      next[input.dataset.key] = val
+    })
+    setEntries(prev => ({ ...prev, ...next }))
+  }
+
   const buildEntryList = () => {
     if (!submission?.template_sections) return []
     const entryList = []
@@ -280,7 +301,9 @@ export default function InventoryCountSheetPage() {
                                 placeholder="0"
                                 value={qty}
                                 disabled={isSubmitted}
+                                data-key={key}
                                 onChange={e => handleChange(item.product_id, cu.unit_id, e.target.value)}
+                                onPaste={e => handlePaste(e, item.product_id, cu.unit_id)}
                               />
                             </div>
                           </div>
