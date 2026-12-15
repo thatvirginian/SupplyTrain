@@ -118,8 +118,10 @@ def signer_for(conn, location_id):
                 'login_email': g.user.get('email')}
     if is_shared_login(conn, location_id):
         raise OperatorRequired()
+    # A personal login (e.g. an admin) signs as itself: shown by the part of its
+    # email before the @ ("ernesto.g"); the full email is kept in login_email
     email = g.user.get('email') or 'unknown'
-    return {'employee_guid': None, 'name': email, 'login_email': email}
+    return {'employee_guid': None, 'name': email.split('@')[0], 'login_email': email}
 
 
 def record_signoff(conn, signer, action, entity_type, entity_id, location_id,
