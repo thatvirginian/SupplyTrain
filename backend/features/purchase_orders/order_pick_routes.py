@@ -35,8 +35,13 @@
 # no areas, picking works as before.
 # Each line also shows the ESTIMATED stock per area (storage_areas.estimate_stock:
 # last count + made since − picked since, without this order's own picks). Shown
-# only; nothing is stopped yet. The coming below-zero stop will NOT apply to Main
-# (Dec 15: so ordering works before Main has a full count).
+# A pick may not take a SITE area below zero (Dec 15): when a line's amount from a
+# site is more than its estimate, the mark is refused (409, code 'area_short')
+# with a suggested split: what the site has, the rest from Main (all from Main
+# when the site has none). The pick screen offers that split. Main is never
+# stopped (so ordering works before Main has a full count); a site with no
+# count yet, or a unit with no conversion, is not stopped either (nothing to
+# check against).
 #
 # Endpoints in this file:
 #   GET   /api/purchase-orders/<po_id>/pick                       get_pick_view
@@ -50,6 +55,7 @@
 from flask import Blueprint, jsonify, request, g
 from sqlalchemy import text
 import logging
+import math
 
 from core.auth import ADMIN, _has_role, comm_required, _get_user_location
 from core.database import get_engine
@@ -158,6 +164,44 @@ def _stock_for_lines(conn, comm_loc, po_id, items, areas):
                             'counted': e['counted'], 'count_date': e['count_date']}
         out[i['id']] = per
     return out
+
+
+def _check_site_stock(conn, comm_loc, areas, item, f, splits):
+    """
+    Refuse a pick that would take a site area below zero (Main is never
+    stopped). Available = the site's estimate without this line's own earlier
+    pick, in the line's unit. Raises PickError 409 code 'area_short' with
+    `suggestion` [{storage_area_id, quantity}]: from each short site what it
+    has (none when 0), the rest from Main.
+    """
+    main = next((a for a in areas if a['kind'] == 'main'), None)
+    sites = {a['id']: a for a in areas if a['kind'] != 'main'}
+    wanted = [x for x in splits if x['storage_area_id'] in sites and x['quantity'] > 0]
+    if not wanted or not f or not main:
+        return
+    pid = item['product_id']
+    est = estimate_stock(conn, comm_loc, [pid], exclude_item_id=item['id'])
+    short = []
+    for x in wanted:
+        e = est.get((x['storage_area_id'], pid))
+        if not e or not e['counted'] or e['base'] is None:
+            continue                         # no count yet: nothing to check against
+        avail = max(0.0, math.floor(e['base'] / f * 100 + 1e-6) / 100)
+        if x['quantity'] > avail + 1e-6:
+            short.append((x, avail))
+    if not short:
+        return
+    suggestion = {x['storage_area_id']: x['quantity'] for x in splits if x['quantity'] > 0}
+    for x, avail in short:
+        suggestion[x['storage_area_id']] = avail
+        suggestion[main['id']] = round(suggestion.get(main['id'], 0) + x['quantity'] - avail, 4)
+    names = ', '.join(f"{sites[x['storage_area_id']]['name']} has {avail:g}" for x, avail in short)
+    raise PickError(f'Not enough stock: {names}', 409, code='area_short',
+                    short=[{'storage_area_id': x['storage_area_id'],
+                            'area_name': sites[x['storage_area_id']]['name'],
+                            'wanted': x['quantity'], 'available': avail} for x, avail in short],
+                    main_area_id=main['id'], main_area_name=main['name'],
+                    suggestion=[{'storage_area_id': a, 'quantity': q} for a, q in suggestion.items() if q > 0])
 
 
 def ensure_sections(conn, po_id):
@@ -582,7 +626,7 @@ def pick_item(item_id):
                          {'sid': sec['id']})
 
             # Where it came from (orders whose commissary vendor has areas)
-            _, areas = _pick_areas(conn, po)
+            comm_loc, areas = _pick_areas(conn, po)
             conn.execute(text("DELETE FROM purchase_order_item_picks WHERE purchase_order_item_id = :id"),
                          {'id': item_id})
             if areas and qty is not None:
@@ -593,6 +637,7 @@ def pick_item(item_id):
                 bad = [x for x in splits if x['storage_area_id'] not in ids]
                 if bad:
                     raise PickError("That area isn't one of this commissary's areas")
+                _check_site_stock(conn, comm_loc, areas, item, f, splits)
                 for x in splits:
                     if x['quantity'] <= 0:
                         continue

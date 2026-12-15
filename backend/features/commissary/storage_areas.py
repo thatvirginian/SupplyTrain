@@ -11,7 +11,7 @@
 #   resolve_area(conn, location_id, area_id) -> area dict for a new run / inventory:
 #        area_id None -> Main (or None when the location has no areas);
 #        refuses an area of another location, or an inactive one (AreaError)
-#   estimate_stock(conn, location_id, product_ids, exclude_po_id=None)
+#   estimate_stock(conn, location_id, product_ids, exclude_po_id=None, exclude_item_id=None)
 #        -> {(area_id, product_id): estimate} estimated on hand per area (see below)
 # =============================================================================
 
@@ -75,7 +75,7 @@ def resolve_area(conn, location_id, area_id):
     return {'id': row['id'], 'name': row['name'], 'kind': row['kind']}
 
 
-def estimate_stock(conn, location_id, product_ids, exclude_po_id=None):
+def estimate_stock(conn, location_id, product_ids, exclude_po_id=None, exclude_item_id=None):
     """
     Estimated on hand per area and product, in the product's base unit:
 
@@ -85,8 +85,9 @@ def estimate_stock(conn, location_id, product_ids, exclude_po_id=None):
 
     A count is the area's stock at the END of its day (End Inv is counted after
     production), so that day's production and picks are already in it.
-    Picks of cancelled orders, and of exclude_po_id (the order being picked:
-    the estimate is what was there for it), are not taken off.
+    Picks of cancelled orders, of exclude_po_id (the order being picked: the
+    estimate is what was there for it) and of exclude_item_id (one line: what
+    was there for that line, used by the below-zero stop) are not taken off.
     Restocks will be added here when they exist.
 
     Returns {(area_id, product_id): {
@@ -105,7 +106,7 @@ def estimate_stock(conn, location_id, product_ids, exclude_po_id=None):
     main = next((a['id'] for a in areas if a['kind'] == 'main'), None)
     today = datetime.now(ZoneInfo(STORE_TZ)).date().isoformat()
     params = {'lid': str(location_id), 'pids': pids, 'today': today, 'main': main,
-              'tz': STORE_TZ, 'ex': exclude_po_id or 0}
+              'tz': STORE_TZ, 'ex': exclude_po_id or 0, 'exi': exclude_item_id or 0}
 
     counts = conn.execute(text("""
         SELECT DISTINCT ON (c.storage_area_id, c.product_id)
@@ -152,6 +153,7 @@ def estimate_stock(conn, location_id, product_ids, exclude_po_id=None):
             JOIN purchase_order_items i ON i.id = pk.purchase_order_item_id
             JOIN purchase_orders po     ON po.id = i.purchase_order_id
                                        AND po.status <> 'cancelled' AND po.id <> :ex
+                                       AND i.id <> :exi
             JOIN latest l ON l.area_id = pk.storage_area_id AND l.product_id = i.product_id
             WHERE CAST(pk.picked_at AT TIME ZONE :tz AS date) > l.count_date
             GROUP BY l.area_id, l.product_id, pk.base_unit_id

@@ -11,7 +11,10 @@
 //     line says where it comes FROM (the store's Pick from, else Main). "Change"
 //     opens the areas: put the amount under one area, or split it across several.
 //     Each area shows its estimated stock for the line ("~12 on hand", "not
-//     counted"); amber when below what was asked. Shown only, nothing is stopped.
+//     counted"); amber when below what was asked.
+//   • A pick may not take a SITE below zero: the server refuses it and this page
+//     offers its split instead (what the site has + the rest from Main, or all
+//     from Main when the site has none). Main is never stopped.
 // Nothing polls: the screen loads on open, after each action, and on Refresh.
 // Who is acting = the person signed in by PIN on this device (top bar).
 // =============================================================================
@@ -19,6 +22,7 @@ import { useState, useEffect, useCallback } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import axios from 'axios'
 import { NumericInput } from '../../../core/components/NumericInput.jsx'
+import { useConfirm } from '../../../core/components/useConfirm.jsx'
 import { useOperator } from '../../../core/operators/OperatorContext.jsx'
 import { formatDate } from '../../../core/utils/dateUtils.js'
 import { orderStatusBadge, orderStatusLabel, orderReasonLabel } from '../orderConstants.js'
@@ -45,6 +49,7 @@ export default function PickOrderPage() {
   const [savingIt, setSavingIt] = useState({})        // item id -> true
   const [splitFor, setSplitFor] = useState(null)      // item id whose areas are open
   const [splitQty, setSplitQty] = useState({})        // area id -> typed amount
+  const [confirmBox, ask]       = useConfirm()        // in-page "are you sure" (iPad-safe)
 
   const load = useCallback(async () => {
     try {
@@ -85,15 +90,15 @@ export default function PickOrderPage() {
                           .then(ok => ok && setOpen(o => ({ ...o, [s.id]: true })))
   const save     = (s) => act(`release-${s.id}`, () => axios.post(sectionUrl(s, 'release')),
                           `${s.name} saved and released. Anyone can pick up the rest.`)
-  const release  = (s) => {
-    if (!confirm(`Release ${s.name} from ${s.claimed_by}? Their marks stay.`)) return
+  const release  = async (s) => {
+    if (!(await ask(`Release ${s.name} from ${s.claimed_by}? Their marks stay.`, { confirmLabel: 'Release' }))) return
     act(`release-${s.id}`, () => axios.post(sectionUrl(s, 'release')), `${s.name} released.`)
   }
   const complete = (s) => act(`complete-${s.id}`, () => axios.post(sectionUrl(s, 'complete')),
                           `${s.name} complete.`)
                           .then(ok => ok && setOpen(o => ({ ...o, [s.id]: false })))   // fold it away
-  const reopen   = (s) => {
-    if (!confirm(`Reopen ${s.name}? It will need to be completed again.`)) return
+  const reopen   = async (s) => {
+    if (!(await ask(`Reopen ${s.name}? It will need to be completed again.`, { confirmLabel: 'Reopen' }))) return
     act(`reopen-${s.id}`, () => axios.post(sectionUrl(s, 'reopen')), `${s.name} reopened.`)
   }
 
@@ -102,7 +107,7 @@ export default function PickOrderPage() {
       // Whoever takes it out signs in with their PIN (may be someone else)
       try { await openSignIn() } catch { return }
     }
-    if (!confirm('Mark this order shipped?')) return
+    if (!(await ask('Mark this order shipped?', { confirmLabel: 'Shipped' }))) return
     act('ship', () => axios.post(`/api/purchase-orders/${id}/ship`), null)
       .then(ok => ok && navigate(`/orders/${id}`))
   }
@@ -129,11 +134,39 @@ export default function PickOrderPage() {
       setDrafts(p => { const n = { ...p }; delete n[item.id]; return n })
       if (splits) setSplitFor(null)
     } catch (e) {
+      const d = e?.response?.data
+      if (d?.code === 'area_short') {
+        // A site doesn't have that much: offer the split the server suggests
+        setSavingIt(p => { const n = { ...p }; delete n[item.id]; return n })
+        if (await askShort(item, d)) return mark(item, null, d.suggestion)
+        return
+      }
       setMsg({ kind: 'error', text: `${item.product_name}: ${apiError(e, 'not saved')}` })
       if (e?.response?.status === 409) load()
     } finally {
       setSavingIt(p => { const n = { ...p }; delete n[item.id]; return n })
     }
+  }
+
+  // "CM-VN-FZR-1 only has 1 bag. Pick 1 from there and 1 from Main?"
+  const askShort = (item, d) => {
+    const u = item.order_unit || ''
+    const fromMain = (d.suggestion.find(x => x.storage_area_id === d.main_area_id) || {}).quantity || 0
+    const lines = d.short.map(x => x.available > 0
+      ? `${x.area_name} only has ${fmt(x.available)} ${u} (estimated).`
+      : `${x.area_name} has none left (estimated).`)
+    const allMain = d.short.every(x => x.available <= 0) && d.suggestion.length === 1
+    const plan = allMain
+      ? `Pick all ${fmt(fromMain)} ${u} from ${d.main_area_name} instead?`
+      : 'Pick ' + d.suggestion.map(x => {
+          const nm = x.storage_area_id === d.main_area_id ? d.main_area_name
+                   : (d.short.find(s => s.storage_area_id === x.storage_area_id)?.area_name || (data?.areas || []).find(a => a.id === x.storage_area_id)?.name || '?')
+          return `${fmt(x.quantity)} from ${nm}`
+        }).join(' and ') + '?'
+    return ask(<>{lines.join(' ')}<br /><br /><strong>{plan}</strong></>, {
+      title: `${item.product_name}: not enough`,
+      confirmLabel: allMain ? `Pick from ${d.main_area_name}` : 'Split it',
+    })
   }
 
   if (error) return (
@@ -275,6 +308,7 @@ export default function PickOrderPage() {
 
   return (
     <div className="page pick-page">
+      {confirmBox}
       <div className="page-header">
         <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
           <button className="btn btn-ghost" onClick={() => navigate(`/orders/${id}`)}>← Order</button>
