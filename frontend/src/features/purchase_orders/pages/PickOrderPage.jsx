@@ -10,6 +10,8 @@
 //   • Storage areas: when the commissary vendor is linked to its commissary, each
 //     line says where it comes FROM (the store's Pick from, else Main). "Change"
 //     opens the areas: put the amount under one area, or split it across several.
+//     Each area shows its estimated stock for the line ("~12 on hand", "not
+//     counted"); amber when below what was asked. Shown only, nothing is stopped.
 // Nothing polls: the screen loads on open, after each action, and on Refresh.
 // Who is acting = the person signed in by PIN on this device (top bar).
 // =============================================================================
@@ -165,6 +167,25 @@ export default function PickOrderPage() {
         : 'from ' + item.picks.map(p => `${fmt(p.quantity)} ${p.area_name}`).join(' + ')
     return `from ${areaName(item.default_area_id)}`
   }
+  // Estimated on hand in an area (last count + made − picked since; this order's
+  // own picks not taken off), in the line's unit. Shown only, nothing is stopped.
+  const stockOf = (item, aid) => {
+    const e = item.stock?.[aid]
+    if (!e) return null
+    if (!e.counted) return { text: 'not counted', cls: 'pick-stock-none' }
+    if (e.quantity == null) return { text: 'stock ? (no unit conversion)', cls: 'pick-stock-none' }
+    const q = num(e.quantity)
+    return {
+      text: q < 0 ? `est. ${fmt(q)} (below zero)` : `~${fmt(q)} on hand`,
+      cls:  q < 0 || q < num(asked(item)) ? 'pick-stock-low' : 'pick-stock-ok',
+      title: `Estimated: count of ${e.count_date} + made − picked since`,
+    }
+  }
+  const stockTag = (item, aid) => {
+    const st = stockOf(item, aid)
+    return st ? <span className={`pick-stock ${st.cls}`} title={st.title}>{st.text}</span> : null
+  }
+
   const openSplit = (item) => {
     const start = {}
     if (item.picked_at && item.picks?.length) item.picks.forEach(p => { start[p.storage_area_id] = fmt(p.quantity) })
@@ -178,7 +199,7 @@ export default function PickOrderPage() {
       <div className="pick-split" role="group" aria-label={`Where ${item.product_name} came from`}>
         {areas.map(ar => (
           <label key={ar.id} className="pick-split-row">
-            <span>{ar.name}{ar.id === item.default_area_id ? ' (usual)' : ''}</span>
+            <span>{ar.name}{ar.id === item.default_area_id ? ' (usual)' : ''} {stockTag(item, ar.id)}</span>
             <NumericInput className="input pick-qty" placeholder="0" value={splitQty[ar.id] ?? ''}
               aria-label={`${item.product_name} from ${ar.name}`}
               onChange={e => setSplitQty(q => ({ ...q, [ar.id]: e.target.value }))} />
@@ -217,6 +238,7 @@ export default function PickOrderPage() {
           {from && (
             <span className="pick-line-from">
               {from}
+              {!marked && splitFor !== item.id && stockTag(item, item.default_area_id)}
               {editable && splitFor !== item.id && (
                 <button type="button" className="pick-link" onClick={() => openSplit(item)}
                   aria-label={`Change where ${item.product_name} comes from`}>Change</button>

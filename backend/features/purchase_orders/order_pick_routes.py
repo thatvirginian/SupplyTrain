@@ -33,6 +33,10 @@
 # picker can change it or split the line across areas; where it came from is kept
 # in purchase_order_item_picks (one row per area, line unit + base). Not linked:
 # no areas, picking works as before.
+# Each line also shows the ESTIMATED stock per area (storage_areas.estimate_stock:
+# last count + made since − picked since, without this order's own picks). Shown
+# only; nothing is stopped yet. The coming below-zero stop will NOT apply to Main
+# (Dec 15: so ordering works before Main has a full count).
 #
 # Endpoints in this file:
 #   GET   /api/purchase-orders/<po_id>/pick                       get_pick_view
@@ -53,7 +57,7 @@ from core.operators import (
     IDLE_MINUTES, signer_for, record_signoff, OperatorRequired, operator_required_response,
 )
 from core.units import load_base_units, load_conversion_map, base_factor
-from features.commissary.storage_areas import list_areas
+from features.commissary.storage_areas import list_areas, estimate_stock
 
 logger = logging.getLogger(__name__)
 
@@ -124,6 +128,36 @@ def _default_areas(conn, po, areas):
     """), {'loc': po['location_id'], 'po': po['id']}).fetchall()
     chosen = {r[0]: r[1] for r in rows if r[1] in ids}
     return chosen, main
+
+
+def _stock_for_lines(conn, comm_loc, po_id, items, areas):
+    """
+    {item id: {area id: {'quantity': estimate in the line's unit | None,
+                         'counted': bool, 'count_date': str | None}}}
+    Estimated on hand per area (storage_areas.estimate_stock), WITHOUT this
+    order's own picks: what was there for this order. quantity None when the
+    area has no count yet or a unit has no conversion (never guessed).
+    """
+    est = estimate_stock(conn, comm_loc, [i['product_id'] for i in items], exclude_po_id=po_id)
+    if not est:
+        return {}
+    pids = list({i['product_id'] for i in items})
+    base_units = load_base_units(conn, pids)
+    conv = load_conversion_map(conn, pids, {i['order_unit_id'] for i in items} - {None},
+                               set(base_units.values()) - {None})
+    out = {}
+    for i in items:
+        f = base_factor(conv, i['order_unit_id'], base_units.get(i['product_id']), i['product_id'])
+        per = {}
+        for a in areas:
+            e = est.get((a['id'], i['product_id']))
+            if not e:
+                continue
+            q = e['base'] / f if (e['base'] is not None and f) else None
+            per[a['id']] = {'quantity': None if q is None else round(q, 2),
+                            'counted': e['counted'], 'count_date': e['count_date']}
+        out[i['id']] = per
+    return out
 
 
 def ensure_sections(conn, po_id):
@@ -255,7 +289,7 @@ def get_pick_view(po_id):
                 SELECT i.id, i.product_id, i.product_name, i.comm_section_id,
                        i.order_quantity, i.original_quantity, i.is_short,
                        i.picked_by, i.picked_at, i.notes,
-                       u.name AS order_unit
+                       i.order_unit_id, u.name AS order_unit
                 FROM purchase_order_items i
                 LEFT JOIN units u ON u.id = i.order_unit_id
                 WHERE i.purchase_order_id = :id
@@ -264,9 +298,10 @@ def get_pick_view(po_id):
             items = [dict(i) for i in items]
 
             # Storage areas: where each line comes from, and where it did
-            _, areas = _pick_areas(conn, po)
+            comm_loc, areas = _pick_areas(conn, po)
             if areas:
                 chosen, main = _default_areas(conn, po, areas)
+                stock = _stock_for_lines(conn, comm_loc, po_id, items, areas)
                 picks = {}
                 for r in conn.execute(text("""
                     SELECT p.purchase_order_item_id, p.storage_area_id, sa.name AS area_name, p.quantity
@@ -282,6 +317,7 @@ def get_pick_view(po_id):
                 for i in items:
                     i['default_area_id'] = chosen.get(i['product_id'], main)
                     i['picks'] = picks.get(i['id'], [])
+                    i['stock'] = stock.get(i['id'], {})
 
         out_sections = []
         for s in sections:

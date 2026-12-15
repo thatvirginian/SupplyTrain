@@ -126,6 +126,11 @@
   font-size: 0.72rem; font-weight: 600; color: var(--info); text-decoration: underline;
   min-height: 28px;
 }
+/* Estimated stock in an area */
+.pick-stock      { font-size: 0.7rem; font-weight: 600; white-space: nowrap; }
+.pick-stock-ok   { color: var(--text-muted); font-weight: 500; }
+.pick-stock-low  { color: #b45309; }
+.pick-stock-none { color: var(--text-muted); font-weight: 500; font-style: italic; }
 .pick-split { display: flex; flex-direction: column; gap: 0.35rem; flex: 1 1 260px; max-width: 360px; }
 .pick-split-row { display: flex; align-items: center; gap: 0.5rem; font-size: 0.8rem; }
 .pick-split-row > span:first-child { flex: 1; }
