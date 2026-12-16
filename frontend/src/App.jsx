@@ -164,6 +164,7 @@ function App() {
             {isAnyStaff && <>
               <Route path="orders/history"                   element={<PurchaseOrderHistoryPage />} />
               <Route path="orders/:id"                       element={<PurchaseOrderDetailPage />} />
+              <Route path="orders/:id/receive"               element={<ReceiveOrderPage />} />
               <Route path="inventory"                element={<InventoryHomePage />} />
               <Route path="inventory/history"        element={<InventoryHistoryPage />} />
               <Route path="inventory/daily"          element={<InventoryDailyPage />} />
@@ -178,7 +179,6 @@ function App() {
             {isCommUser && <>
               <Route path="production"                element={<ProductionHomePage />} />
               <Route path="orders/:id/pick"           element={<PickOrderPage />} />
-              <Route path="orders/:id/receive"        element={<ReceiveOrderPage />} />
               <Route path="commissary-dashboard"      element={<CommissaryDashboardPage />} />
               <Route path="production/run/:runId"     element={<ProductionRunPage />} />
               <Route path="production-plan"           element={<ProductionPlanPage />} />
