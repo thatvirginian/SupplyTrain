@@ -943,7 +943,8 @@ def update_order_item(item_id):
             # Get item + order status for permission check
             current = conn.execute(text("""
                 SELECT poi.order_quantity, poi.order_unit_id, poi.base_unit_id,
-                       poi.product_id, po.status, po.is_commissary, po.location_id
+                       poi.product_id, poi.purchase_order_id, poi.comm_section_id,
+                       po.status, po.is_commissary, po.location_id
                 FROM purchase_order_items poi
                 JOIN purchase_orders po ON poi.purchase_order_id = po.id
                 WHERE poi.id = :id
@@ -1022,6 +1023,32 @@ def update_order_item(item_id):
                 'edited_by':      g.user.get('email'),
                 'comm_only':      is_comm_only,
             })
+
+            # Admin changing the amount of a commissary order's line while it is
+            # being picked = changing what the store asked for (Dec 16): the
+            # line's pick is cleared (mark, short, area records, so stock
+            # estimates come right), and with an amount > 0 its section is
+            # reopened, so it is picked again (and stock-checked). 0 = the line
+            # drops off the pick list like any 0 line. Shipped orders: unchanged.
+            if (is_admin and current.is_commissary and new_qty is not None
+                    and current.status in ('accepted', 'picking', 'picked')
+                    and float(new_qty) != float(current.order_quantity or 0)):
+                conn.execute(text("""
+                    UPDATE purchase_order_items
+                    SET original_quantity = NULL, picked_at = NULL, picked_by = NULL,
+                        picked = FALSE, is_short = FALSE
+                    WHERE id = :id
+                """), {'id': item_id})
+                conn.execute(text("DELETE FROM purchase_order_item_picks WHERE purchase_order_item_id = :id"),
+                             {'id': item_id})
+                if current.status in ('picking', 'picked'):
+                    if float(new_qty) > 0:
+                        ensure_sections(conn, current.purchase_order_id)
+                        conn.execute(text("""
+                            UPDATE comm_order_sections SET completed_by = NULL, completed_at = NULL
+                            WHERE id = (SELECT comm_section_id FROM purchase_order_items WHERE id = :id)
+                        """), {'id': item_id})
+                    set_order_pick_status(conn, current.purchase_order_id)
         return jsonify({'status': 'ok'})
     except Exception as e:
         logger.error(f'update_order_item: {e}')

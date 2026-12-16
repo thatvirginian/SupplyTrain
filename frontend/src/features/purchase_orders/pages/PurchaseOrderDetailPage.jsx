@@ -754,7 +754,11 @@ export default function PurchaseOrderDetailPage() {
               const sectionItems = order.items?.filter(i => i.comm_section_id === section.id) || []
               if (!sectionItems.length) return null
               const isCollapsed  = collapsedSections.has(section.id)
-              const pickedCount  = sectionItems.filter(i => i.picked_at).length
+              // Count like the pick screen: lines the store asked for, or with an
+              // amount on the order (asked-0 lines with nothing on them aren't picked)
+              const onList       = sectionItems.filter(i =>
+                Number(i.original_quantity ?? i.order_quantity ?? 0) > 0 || Number(i.order_quantity ?? 0) > 0)
+              const pickedCount  = onList.filter(i => i.picked_at).length
               return (
                 <div key={section.id}>
                   <div className="order-section-header"
@@ -764,7 +768,7 @@ export default function PurchaseOrderDetailPage() {
                     <span style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.65rem', opacity: 0.8 }}>
                       {section.completed_by && !isShipped && <span>complete · {section.completed_by}</span>}
                       {!section.completed_by && section.held && <span>{section.claimed_by} is picking</span>}
-                      {pickedCount > 0 && <span>{pickedCount}/{sectionItems.length} ✓</span>}
+                      {pickedCount > 0 && <span>{pickedCount}/{onList.length} ✓</span>}
                       <span>{isCollapsed ? '▶' : '▼'}</span>
                     </span>
                   </div>

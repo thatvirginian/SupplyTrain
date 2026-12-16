@@ -34,7 +34,11 @@ import './PickOrderPage.css'
 const apiError = (e, fallback) => e?.response?.data?.error || fallback
 const num      = (v) => (v === null || v === undefined || v === '' ? null : parseFloat(v))
 const fmt      = (v) => { const n = num(v); return n === null ? '' : String(+n.toFixed(4)) }
-const asked    = (i) => num(i.original_quantity ?? i.order_quantity)
+const storeAsked = (i) => num(i.original_quantity ?? i.order_quantity)
+// What the line should get: what the store asked; for a line the store asked
+// none of that has an amount on the order (set before the 0-line rule, or an
+// old edit), that amount
+const asked    = (i) => storeAsked(i) > 0 ? storeAsked(i) : num(i.order_quantity)
 const timeOf   = (ts) => ts ? new Date(ts).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : ''
 
 export default function PickOrderPage() {
@@ -273,7 +277,8 @@ export default function PickOrderPage() {
         <div className="pick-line-name">
           <span className="pick-line-product">{item.product_name}</span>
           <span className="pick-line-meta">
-            Asked {fmt(a)} {item.order_unit || ''}
+            {storeAsked(item) > 0 ? <>Asked {fmt(a)} {item.order_unit || ''}</>
+              : <>Store asked none · {fmt(a)} {item.order_unit || ''} on the order</>}
             {marked && <> · {item.is_short ? `short ${fmt(a - num(item.order_quantity))}` : 'picked'} by {item.picked_by}</>}
             {savingIt[item.id] && ' · saving…'}
           </span>

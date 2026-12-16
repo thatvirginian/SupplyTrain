@@ -44,9 +44,11 @@
 # check against).
 #
 # Lines the store asked NONE of (asked = original_quantity, else order_quantity,
-# is 0) are not picked (Dec 15): they can't be marked, Complete doesn't wait on
-# them, they aren't counted, and a section with only such lines doesn't count
-# toward the order being picked. Extra for a store goes on a separate order.
+# is 0) AND with nothing on the order now are not picked (Dec 15): they can't be
+# marked, Complete doesn't wait on them, they aren't counted, and a section with
+# only such lines doesn't count toward the order being picked. Extra for a store
+# goes on a separate order. A line asked 0 that has an amount on it (set before
+# this rule, or by an old edit) IS on the list, with that amount as the target.
 #
 # Endpoints in this file:
 #   GET   /api/purchase-orders/<po_id>/pick                       get_pick_view
@@ -76,7 +78,9 @@ bp = Blueprint('order_pick_routes', __name__, url_prefix='/api')
 
 CLAIM_IDLE_MINUTES = IDLE_MINUTES
 # A line the store actually asked for (alias i = purchase_order_items)
-ASKED = "COALESCE(i.original_quantity, i.order_quantity, 0) > 0"
+# A line that is on the list: the store asked for some, or something is on the
+# order now (e.g. added to a line the store asked none of). Hidden otherwise.
+ASKED = "(COALESCE(i.original_quantity, i.order_quantity, 0) > 0 OR COALESCE(i.order_quantity, 0) > 0)"
 PICK_STATUSES      = ('accepted', 'picking', 'picked')
 
 
@@ -603,6 +607,10 @@ def pick_item(item_id):
 
             asked = float(item['original_quantity'] if item['original_quantity'] is not None
                           else item['order_quantity'])
+            if asked <= 0:
+                # Asked none but an amount is on the order (set before the 0-line
+                # rule, or an old edit): that amount is what goes out
+                asked = float(item['order_quantity'] or 0)
             if asked <= 0 and qty is not None:
                 raise PickError('The store asked for none of this, so it is not picked. '
                                 'Extra for the store goes on a separate order.')
