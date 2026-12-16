@@ -88,7 +88,9 @@ def current_session(conn, location_id=None, touch=True):
     s = conn.execute(text("""
         SELECT s.id, s.employee_pin_id, s.location_id, s.started_at, s.last_seen_at,
                s.last_seen_at < NOW() - make_interval(mins => :idle) AS idle,
-               p.display_name, p.toast_employee_guid, s.clocked_in_location_id,
+               p.display_name,
+               COALESCE(s.toast_employee_guid, p.toast_employee_guid) AS toast_employee_guid,
+               s.clocked_in_location_id,
                (s.clocked_in_location_id IS NOT NULL
                 AND s.clocked_in_location_id <> s.location_id
                 AND COALESCE(cl.is_commissary, FALSE)) AS commissary_staff

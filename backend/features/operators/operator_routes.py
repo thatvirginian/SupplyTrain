@@ -112,6 +112,68 @@ def _commissary_clocked_in(commissaries):
 
 
 # =============================================================================
+# Matching a Toast profile to a PIN (one PIN per person across stores)
+# =============================================================================
+# Toast gives a person a separate profile, with its own guid, at each location;
+# v2EmployeeGuid is the same at every location (checked on live data Dec 16:
+# Norma A., 11 locations, 11 guids, one v2EmployeeGuid). So a Toast profile
+# matches a PIN by its guid (the profile the PIN was given on) or its v2EmployeeGuid.
+
+class PinIndex:
+    """Every PIN, looked up by a Toast profile (guid + the employee record when known)."""
+
+    def __init__(self, rows):
+        self.by_guid = {r['toast_employee_guid']: r for r in rows}
+        self.by_v2 = {r['toast_v2_employee_guid']: r for r in rows if r.get('toast_v2_employee_guid')}
+
+    def find(self, guid, e=None):
+        p = self.by_guid.get(guid)
+        if p:
+            return p
+        v2 = (e or {}).get('v2EmployeeGuid')
+        return self.by_v2.get(v2) if v2 else None
+
+
+def _pin_index(conn):
+    return PinIndex([dict(r) for r in conn.execute(text("""
+        SELECT id, toast_employee_guid, toast_v2_employee_guid, display_name,
+               locked_until > NOW() AS locked
+        FROM employee_pins
+    """)).mappings().all()])
+
+
+def _fill_pin_v2(conn):
+    """
+    PINs saved without a v2EmployeeGuid: find their Toast profile at any location
+    and keep it. Toast calls are cached; a location Toast cannot answer for is
+    skipped. Each PIN is looked up once (v2_checked_at).
+    """
+    todo = {r.toast_employee_guid: r.id for r in conn.execute(text("""
+        SELECT id, toast_employee_guid FROM employee_pins
+        WHERE toast_v2_employee_guid IS NULL AND v2_checked_at IS NULL
+    """)).fetchall()}
+    if not todo or not toast_api.is_configured():
+        return
+    for row in conn.execute(text("SELECT store_guid::text AS id FROM locations")).fetchall():
+        try:
+            employees = toast_api.get_employees(row.id)
+        except toast_api.ToastError as err:
+            logger.warning(f'PIN v2 lookup at {row.id}: {err}')
+            continue
+        for e in employees:
+            pid = todo.pop(e.get('guid'), None)
+            if pid:
+                conn.execute(text("""
+                    UPDATE employee_pins SET toast_v2_employee_guid = :v2, v2_checked_at = NOW()
+                    WHERE id = :id
+                """), {'v2': e.get('v2EmployeeGuid'), 'id': pid})
+        if not todo:
+            break
+    for pid in todo.values():          # not found anywhere: don't look again every request
+        conn.execute(text("UPDATE employee_pins SET v2_checked_at = NOW() WHERE id = :id"), {'id': pid})
+
+
+# =============================================================================
 # Sign-in
 # =============================================================================
 
@@ -143,30 +205,32 @@ def sign_in_people():
         location_id = _device_location(conn)
         if not location_id:
             return jsonify({'error': 'This login is not linked to a location'}), 400
-        pins = {r['toast_employee_guid']: r for r in conn.execute(text("""
-            SELECT toast_employee_guid, display_name, locked_until > NOW() AS locked
-            FROM employee_pins
-        """)).mappings().all()}
         commissaries = _other_commissaries(conn, location_id)
+    with get_engine().begin() as conn:
+        _fill_pin_v2(conn)
+        pins = _pin_index(conn)
 
     clocked, employees = _toast_clocked_in(location_id)
     if clocked is None:
         # Toast could not be asked: everyone with a PIN may sign in.
         people = [{'employee_guid': guid, 'name': p['display_name'], 'has_pin': True,
-                   'locked': bool(p['locked'])} for guid, p in pins.items()]
+                   'locked': bool(p['locked'])} for guid, p in pins.by_guid.items()]
         source = 'pins'
     else:
         people = []
         for guid in clocked:
-            p = pins.get(guid)
             e = employees.get(guid)
+            p = pins.find(guid, e)
             name = toast_api.display_name(e) if e else (p['display_name'] if p else 'Unknown')
             people.append({'employee_guid': guid, 'name': name, 'has_pin': bool(p),
                            'locked': bool(p and p['locked'])})
         # On a store's device: commissary staff (with a PIN) clocked in at a commissary
         here = set(clocked)
+        listed = {pins.find(x, employees.get(x))['id'] for x in clocked if pins.find(x, employees.get(x))}
         for guid, (cid, cname, e) in _commissary_clocked_in(commissaries).items():
-            p = pins.get(guid)
+            p = pins.find(guid, e)
+            if p and p['id'] in listed:
+                continue
             if guid in here or not p:
                 continue
             people.append({'employee_guid': guid,
@@ -195,34 +259,39 @@ def start_operator_session():
         location_id = _device_location(conn)
         if not location_id:
             return jsonify({'error': 'This login is not linked to a location'}), 400
+
+        # Where they are clocked in (here, or on a store's device at a commissary),
+        # when Toast can tell us; and their Toast profile there (for its v2EmployeeGuid)
+        clocked, employees = _toast_clocked_in(location_id)
+        clocked_in_at, comm = None, None
+        if clocked is not None:
+            if guid in clocked:
+                clocked_in_at = location_id
+            else:
+                comm = _commissary_clocked_in(_other_commissaries(conn, location_id)).get(guid)
+                if comm:
+                    clocked_in_at = comm[0]
+                    employees = {guid: comm[2]} if comm[2] else {}
+        e = (employees or {}).get(guid)
+
+        _fill_pin_v2(conn)
+        match = _pin_index(conn).find(guid, e)
         p = conn.execute(text("""
-            SELECT id, display_name, pin_hash, failed_pin_count,
+            SELECT id, display_name, pin_hash, failed_pin_count, toast_employee_guid,
                    locked_until > NOW() AS locked,
                    CEIL(EXTRACT(EPOCH FROM (locked_until - NOW())) / 60) AS locked_minutes
-            FROM employee_pins WHERE toast_employee_guid = :g
+            FROM employee_pins WHERE id = :id
             FOR UPDATE
-        """), {'g': guid}).mappings().fetchone()
+        """), {'id': match['id']}).mappings().fetchone() if match else None
         if not p:
             return jsonify({'error': 'You do not have a PIN yet. Ask an admin to set one.',
                             'code': 'no_pin'}), 403
         if p['locked']:
             return jsonify({'error': f"Too many wrong PINs. Try again in {int(p['locked_minutes'] or 1)} "
                                      f"minute(s), or ask an admin to unlock.", 'code': 'locked'}), 423
-
-        # Must be clocked in here (or, on a store's device, at a commissary),
-        # when Toast can tell us.
-        clocked, employees = _toast_clocked_in(location_id)
-        clocked_in_at = None
-        if clocked is not None:
-            if guid in clocked:
-                clocked_in_at = location_id
-            else:
-                comm = _commissary_clocked_in(_other_commissaries(conn, location_id)).get(guid)
-                if not comm:
-                    return jsonify({'error': 'You are not clocked in here on Toast. Clock in first.',
-                                    'code': 'not_clocked_in'}), 403
-                clocked_in_at = comm[0]
-                employees = {guid: comm[2]} if comm[2] else {}
+        if clocked is not None and not clocked_in_at:
+            return jsonify({'error': 'You are not clocked in here on Toast. Clock in first.',
+                            'code': 'not_clocked_in'}), 403
 
         if not check_password_hash(p['pin_hash'], pin):
             tries = p['failed_pin_count'] + 1
@@ -238,15 +307,17 @@ def start_operator_session():
             return jsonify({'error': 'Wrong PIN', 'code': 'wrong_pin',
                             'tries_left': MAX_PIN_TRIES - tries}), 401
 
-        # Keep the name as Toast has it now
+        # Keep the name as Toast has it now (and the v2EmployeeGuid if missing)
         name = p['display_name']
-        e = (employees or {}).get(guid)
         if e:
             name = toast_api.display_name(e)
             conn.execute(text("""
                 UPDATE employee_pins SET first_name = :f, last_name = :l, display_name = :d,
-                       name_checked_at = NOW() WHERE id = :id
-            """), {'f': e.get('firstName'), 'l': e.get('lastName'), 'd': name, 'id': p['id']})
+                       name_checked_at = NOW(),
+                       toast_v2_employee_guid = COALESCE(toast_v2_employee_guid, :v2)
+                WHERE id = :id
+            """), {'f': e.get('firstName'), 'l': e.get('lastName'), 'd': name, 'id': p['id'],
+                   'v2': e.get('v2EmployeeGuid')})
 
         old = request.headers.get('X-Operator-Session')
         if old:
@@ -257,10 +328,10 @@ def start_operator_session():
         token = secrets.token_urlsafe(32)
         conn.execute(text("""
             INSERT INTO operator_sessions (token_hash, employee_pin_id, location_id, login_email,
-                                           clocked_in_location_id)
-            VALUES (:h, :pid, :lid, :email, :clid)
+                                           clocked_in_location_id, toast_employee_guid)
+            VALUES (:h, :pid, :lid, :email, :clid, :g)
         """), {'h': hash_token(token), 'pid': p['id'], 'lid': location_id,
-               'email': g.user.get('email'), 'clid': clocked_in_at})
+               'email': g.user.get('email'), 'clid': clocked_in_at, 'g': guid})
         conn.execute(text("""
             UPDATE employee_pins SET failed_pin_count = 0, locked_until = NULL, last_used_at = NOW()
             WHERE id = :id
@@ -320,13 +391,19 @@ def toast_employees():
         employees = toast_api.get_employees(location_id, use_cache=False)
     except toast_api.ToastError as e:
         return jsonify({'error': str(e)}), 502
-    with get_engine().connect() as conn:
-        pins = {r.toast_employee_guid: r.id for r in conn.execute(text(
-            "SELECT id, toast_employee_guid FROM employee_pins")).fetchall()}
-    out = [{'employee_guid': e['guid'], 'name': toast_api.display_name(e),
-            'first_name': e.get('firstName'), 'last_name': e.get('lastName'),
-            'pin_id': pins.get(e['guid'])}
-           for e in employees if e.get('guid') and not e.get('deleted')]
+    with get_engine().begin() as conn:
+        _fill_pin_v2(conn)
+        pins = _pin_index(conn)
+    out = []
+    for e in employees:
+        if not e.get('guid') or e.get('deleted'):
+            continue
+        p = pins.find(e['guid'], e)
+        out.append({'employee_guid': e['guid'], 'name': toast_api.display_name(e),
+                    'first_name': e.get('firstName'), 'last_name': e.get('lastName'),
+                    'pin_id': p['id'] if p else None,
+                    # PIN given from another store's profile, matched by v2EmployeeGuid
+                    'pin_from_other_profile': bool(p and p['toast_employee_guid'] != e['guid'])})
     out.sort(key=lambda x: x['name'].lower())
     return jsonify(out)
 
@@ -350,6 +427,18 @@ def set_pin():
     if not e:
         return jsonify({'error': 'That employee was not found at this location in Toast'}), 404
     with get_engine().begin() as conn:
+        _fill_pin_v2(conn)
+        existing = _pin_index(conn).find(guid, e)
+        if existing and existing['toast_employee_guid'] != guid:
+            # The same person's PIN, given from another store's profile: change that one
+            conn.execute(text("""
+                UPDATE employee_pins SET first_name = :f, last_name = :l, display_name = :d,
+                       name_checked_at = NOW(), pin_hash = :h, pin_set_at = NOW(), pin_set_by = :by,
+                       failed_pin_count = 0, locked_until = NULL
+                WHERE id = :id
+            """), {'f': e.get('firstName'), 'l': e.get('lastName'), 'd': toast_api.display_name(e),
+                   'h': generate_password_hash(pin), 'by': g.user.get('email'), 'id': existing['id']})
+            return jsonify({'status': 'ok', 'name': toast_api.display_name(e), 'linked': True})
         conn.execute(text("""
             INSERT INTO employee_pins (toast_employee_guid, toast_v2_employee_guid, first_name, last_name,
                                        display_name, name_checked_at, pin_hash, pin_set_at, pin_set_by)
@@ -361,6 +450,7 @@ def set_pin():
                 pin_hash = EXCLUDED.pin_hash, pin_set_at = NOW(), pin_set_by = EXCLUDED.pin_set_by,
                 failed_pin_count = 0, locked_until = NULL
         """), {'g': guid, 'g2': e.get('v2EmployeeGuid'), 'f': e.get('firstName'), 'l': e.get('lastName'),
+
                'd': toast_api.display_name(e), 'h': generate_password_hash(pin),
                'by': g.user.get('email')})
     return jsonify({'status': 'ok', 'name': toast_api.display_name(e)})

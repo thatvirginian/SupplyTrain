@@ -201,7 +201,9 @@ export default function OperatorsPage() {
                       <div className="ops-name">{e.name}</div>
                       <div className="ops-sub">{e.first_name} {e.last_name}</div>
                     </td>
-                    <td>{e.pin_id ? <span className="badge badge-success">has a PIN</span>
+                    <td>{e.pin_id ? <span className="badge badge-success"
+                          title={e.pin_from_other_profile ? 'Given at another store; the same PIN works here (same Toast person ID)' : undefined}>
+                          has a PIN{e.pin_from_other_profile ? ' · other store' : ''}</span>
                                   : <span className="ops-sub">—</span>}</td>
                     <td className="ops-actions">
                       <button className="btn btn-ghost btn-sm" onClick={() => setPinFor(e)}>
