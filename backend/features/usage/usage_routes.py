@@ -137,6 +137,9 @@ def _load(args):
     the range plus LOOKBACK_DAYS of history (usual lengths and normal usage
     need it). Returns (ctx, None) or (None, error response).
     """
+    # Orders past their receiving time are received first (see receiving.py)
+    from features.purchase_orders.purchase_order_routes import finalize_now
+    finalize_now()
     date_from, date_to, source = args['date_from'], args['date_to'], args['source']
     search, category_id = args['search'], args['category_id']
 
@@ -233,7 +236,9 @@ def _load(args):
         # asked = the store's number (original_quantity when the commissary
         # changed the line, else the line quantity), in the order unit.
         receipts = conn.execute(text("""
-            SELECT poi.product_id, poi.base_quantity, poi.base_unit_id, poi.received_status,
+            SELECT poi.product_id, poi.base_unit_id,
+                   COALESCE(poi.received_status, 'received') AS received_status,
+                   COALESCE(poi.received_base_quantity, poi.base_quantity) AS base_quantity,
                    COALESCE(poi.original_quantity, poi.order_quantity) AS asked_quantity,
                    poi.order_unit_id,
                    po.id AS order_id, po.order_type, po.reason, po.reference,
@@ -245,7 +250,10 @@ def _load(args):
             JOIN vendors v          ON v.id  = po.vendor_id
             WHERE po.location_id = :loc
               AND poi.product_id = ANY(:pids)
-              AND poi.received_status IN ('received', 'returned')
+              -- marked lines, and on a delivered order (store can still change it) the
+              -- unmarked ones too: every line counts as received unless changed
+              AND (poi.received_status IN ('received', 'returned')
+                   OR (po.status = 'delivered' AND poi.received_status IS NULL))
               AND COALESCE(po.received_at, poi.received_at) IS NOT NULL
               AND po.status <> 'cancelled'
               AND (COALESCE(po.received_at, poi.received_at) AT TIME ZONE :tz)::date

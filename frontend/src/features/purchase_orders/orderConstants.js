@@ -10,13 +10,15 @@ export const ORDER_REASONS = [
 export const orderReasonLabel = (r) => ORDER_REASONS.find(x => x.value === r)?.label || 'Other'
 
 // Order statuses, in lifecycle order. Commissary orders are picked between
-// accepted and shipped (see backend order_pick_routes.py).
+// accepted and shipped (see backend order_pick_routes.py), then marked delivered
+// at the store by the driver; fulfilled = received (see backend receiving.py).
 export const ORDER_STATUSES = [
   { value: 'open',      label: 'Open',      badge: 'badge-warning' },
   { value: 'accepted',  label: 'Accepted',  badge: 'badge-info' },
   { value: 'picking',   label: 'Picking',   badge: 'badge-info' },
   { value: 'picked',    label: 'Picked',    badge: 'badge-info' },
   { value: 'shipped',   label: 'Shipped',   badge: 'badge-info' },
+  { value: 'delivered', label: 'Delivered', badge: 'badge-warning' },
   { value: 'fulfilled', label: 'Fulfilled', badge: 'badge-success' },
   { value: 'cancelled', label: 'Cancelled', badge: 'badge-error' },
 ]

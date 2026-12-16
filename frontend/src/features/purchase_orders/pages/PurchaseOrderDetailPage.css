@@ -215,3 +215,36 @@
   font-size:      0.6rem;
   font-weight:    600;
 }
+
+/* ── Receiving (Dec 16) ─────────────────────────────────────────────────── */
+.receive-banner {
+  margin-bottom: 1rem;
+  padding: 0.6rem 1rem;
+  border-radius: var(--radius, 8px);
+  border: 1px solid var(--border);
+  background: var(--bg-subtle, #f8fafc);
+  font-size: 0.82rem;
+  line-height: 1.45;
+}
+.receive-banner.is-active {
+  border-color: rgba(22, 163, 74, 0.35);
+  background: rgba(22, 163, 74, 0.06);
+}
+.receive-qty-input {
+  width: 84px;
+  text-align: right;
+  padding: 0.3rem 0.45rem;
+  font-size: 0.85rem;
+}
+.receive-row.is-changed { background: rgba(234, 179, 8, 0.08); }
+.receive-state { display: flex; align-items: center; gap: 0.35rem; font-size: 0.75rem; white-space: nowrap; }
+.receive-ok    { color: var(--success, #16a34a); font-weight: 600; }
+.receive-short { color: #b45309; font-weight: 600; }
+.receive-none  { color: var(--error, #dc2626); font-weight: 600; }
+@media (max-width: 760px) {
+  /* name on its own line; then sent · unit · received; then state · note */
+  .receive-row { grid-template-columns: 52px 52px 1fr !important; row-gap: 0.35rem; }
+  .receive-row > .order-cell:nth-child(1) { grid-column: 1 / -1; }
+  .receive-row > .order-cell:nth-child(5) { grid-column: 1 / 3; }
+  .receive-row > .order-cell:nth-child(6) { grid-column: 3 / 4; }
+}

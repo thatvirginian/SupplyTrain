@@ -20,7 +20,12 @@
 #   PUT     /api/purchase-order-items/<int:item_id>/receive  receive_order_item
 #   POST    /api/purchase-orders/<int:po_id>/accept          accept_order
 #   POST    /api/purchase-orders/<int:po_id>/ship            ship_order
-#   POST    /api/purchase-orders/<int:po_id>/fulfill         fulfill_order
+#   POST    /api/purchase-orders/<int:po_id>/deliver         deliver_order   (commissary staff, PIN)
+#   POST    /api/purchase-orders/<int:po_id>/fulfill         fulfill_order   ("Receive", store staff, PIN)
+#
+# Receiving (see receiving.py): commissary orders shipped -> delivered -> fulfilled; every
+# line counts as received in full unless the store changes it before receive_by; orders
+# past their time are received automatically (finalize_due_orders at the start of list/get).
 #   DELETE  /api/purchase-order-items/<int:item_id>          delete_order_item
 # =============================================================================
 
@@ -36,7 +41,11 @@ from core.auth import (
 )
 from core.database import get_engine
 from core.units import load_base_units, load_conversion_map, base_factor
-from core.operators import signer_for, record_signoff, OperatorRequired, operator_required_response
+from core.operators import signer_for, record_signoff, OperatorRequired, operator_required_response, \
+    hash_token, SESSION_HEADER
+from features.purchase_orders.receiving import (
+    finalize_due_orders, receive_by_for, receivable, order_for_receiving, STORE_TZ,
+)
 from features.purchase_orders.order_pick_routes import (
     ensure_sections, clear_picking, release_all_claims, set_order_pick_status,
     template_sort_join,
@@ -45,6 +54,29 @@ from features.purchase_orders.order_pick_routes import (
 logger = logging.getLogger(__name__)
 
 bp = Blueprint('purchase_order_routes', __name__, url_prefix='/api')
+
+
+def finalize_now(location_id=None):
+    """Receive automatically the orders whose time is up (own transaction; never blocks the page)."""
+    try:
+        with get_engine().begin() as conn:
+            finalize_due_orders(conn, location_id)
+    except Exception as e:
+        logger.error(f'finalize_due_orders: {e}')
+
+
+def store_signer(conn, location_id):
+    """
+    Who signs a store-side receiving action. Raises OperatorRequired on a shared
+    login with nobody signed in. Returns (signer, error_response): commissary
+    staff signed in on the store's device can mark an order delivered, not receive it.
+    """
+    signer = signer_for(conn, location_id)
+    if signer.get('commissary_staff'):
+        return signer, (jsonify({'error': f"{signer['name']} is signed in as commissary staff. "
+                                          'Store staff receive the order: switch to your name.',
+                                 'code': 'store_staff_required'}), 403)
+    return signer, None
 
 
 def own_store_location(location_id, conn=None):
@@ -82,6 +114,7 @@ def list_purchase_orders():
       can order for itself): every commissary order, plus its own location's orders
       (?location_id then narrows within those)
     """
+    finalize_now()
     roles        = g.user.get('roles', [])
     is_admin     = ADMIN in roles
     is_gm        = GM in roles
@@ -243,6 +276,7 @@ def purchase_order_pdf(po_id):
                 poi.is_short,
                 poi.picked,
                 poi.received_status,
+                poi.received_quantity,
                 poi.received_note,
                 poi.edited_by,
                 poi.comm_section_id,
@@ -570,6 +604,7 @@ def purchase_order_pdf(po_id):
 @staff_required
 def get_purchase_order(po_id):
     """Get purchase order detail with line items."""
+    finalize_now()
     with get_engine().connect() as conn:
         po = conn.execute(text("""
             SELECT
@@ -578,6 +613,9 @@ def get_purchase_order(po_id):
                 po.created_by, po.submitted_at,
                 po.shipped_at, po.shipped_by, po.picked_at,
                 po.fulfilled_at, po.fulfilled_by, po.received_at,
+                po.delivered_at, po.delivered_by, po.receive_by, po.auto_received,
+                COALESCE(po.expected_date, po.order_date + 1) AS due_day,
+                (NOW() AT TIME ZONE :tz)::date AS today,
                 po.sheet_submission_id,
                 po.order_type, po.reason, po.reference,
                 po.created_at, po.updated_at,
@@ -588,7 +626,7 @@ def get_purchase_order(po_id):
             JOIN vendors v   ON po.vendor_id      = v.id
             LEFT JOIN locations l ON l.store_guid::text = po.location_id
             WHERE po.id = :id
-        """), {'id': po_id}).mappings().fetchone()
+        """), {'id': po_id, 'tz': STORE_TZ}).mappings().fetchone()
 
         if not po:
             return jsonify({'error': 'Order not found'}), 404
@@ -609,6 +647,7 @@ def get_purchase_order(po_id):
                 poi.picked_by,
                 poi.picked_at,
                 poi.received_status,
+                poi.received_quantity,
                 poi.received_note,
                 poi.received_by,
                 poi.received_at,
@@ -643,6 +682,10 @@ def get_purchase_order(po_id):
     # The order is for the user's own location: store-side actions (edit while
     # open, receive, fulfill) are only for that location (admins: any)
     result['own_location'] = own_store_location(po['location_id'])
+    # Receiving: may the store receive / change lines now?
+    ok, why = receivable(po, None)
+    result['receivable']     = ok
+    result['receive_reason'] = why
     return jsonify(result)
 
 
@@ -698,6 +741,8 @@ def update_purchase_order(po_id):
                 clear_picking(conn, po_id)
             if new_status in ('picking', 'picked'):
                 return jsonify({'error': 'Picking statuses are set by the pick screen'}), 400
+            if new_status == 'delivered':
+                return jsonify({'error': 'Delivered is set by the commissary driver at the store (Mark delivered)'}), 400
             conn.execute(text("""
                 UPDATE purchase_orders SET
                     status        = COALESCE(:status, status),
@@ -1062,51 +1107,97 @@ def update_order_item(item_id):
 @store_required
 def receive_order_item(item_id):
     """
-    Mark a line received or returned, or clear the mark.
-    Body: { received_status: 'received' | 'returned' | null, received_note }
-      received  the line's amount arrived (base_quantity is what usage counts)
-      returned  nothing kept (usage counts 0)
-      null      clears the mark (back to unmarked)
-    Shipped orders: store staff. Fulfilled orders: admin only (correction).
+    Change what arrived on one line. Every line counts as received in full unless changed.
+    Body: { received_quantity: number | null, received_note }
+      null            all of it (clears any change)
+      0               nothing kept (returned / not delivered; usage counts 0)
+      other           the amount that arrived, in the line's order unit
+    Old body still accepted: { received_status: 'received' | 'returned' | null }.
+    Who: store staff of that store (PIN on a shared login), while the order can be
+    received (receiving.receivable); received (fulfilled) orders: admin only (correction).
+    A commissary order still 'shipped' (not yet delivered): only commissary staff (the
+    driver, PIN on the store's device) or an admin's own login.
     """
-    data   = request.get_json(force=True) or {}
-    status = data.get('received_status')
-    note   = data.get('received_note')
+    data = request.get_json(force=True) or {}
+    note = (data.get('received_note') or '').strip() or None
+    if 'received_quantity' in data:
+        qty = data.get('received_quantity')
+        if qty is not None:
+            try:
+                qty = float(qty)
+            except (TypeError, ValueError):
+                return jsonify({'error': 'Received amount must be a number'}), 400
+            if qty < 0:
+                return jsonify({'error': 'Received amount cannot be negative'}), 400
+    else:
+        legacy = data.get('received_status')
+        if legacy not in ('received', 'returned', None):
+            return jsonify({'error': 'Invalid received_status'}), 400
+        qty = 0.0 if legacy == 'returned' else None
 
-    if status not in ('received', 'returned', None):
-        return jsonify({'error': 'Invalid received_status'}), 400
-
+    finalize_now()
     try:
         with get_engine().begin() as conn:
-            row = conn.execute(text("""
-                SELECT po.status, po.location_id FROM purchase_order_items poi
-                JOIN purchase_orders po ON po.id = poi.purchase_order_id
-                WHERE poi.id = :id
+            po = order_for_receiving(conn, item_id=item_id, lock=True)
+            line = conn.execute(text("""
+                SELECT order_quantity, base_quantity FROM purchase_order_items WHERE id = :id
             """), {'id': item_id}).fetchone()
-            if not row:
+            if not po or not line:
                 return jsonify({'error': 'Item not found'}), 404
-            if not own_store_location(row.location_id, conn):
+            if not own_store_location(po['location_id'], conn):
                 return jsonify({'error': 'Only the store receiving this order can mark it'}), 403
-            if row.status == 'fulfilled':
+            if po['status'] == 'fulfilled':
                 if not _has_role(ADMIN):
-                    return jsonify({'error': 'This order is fulfilled; only an admin can change what was received'}), 403
-            elif row.status != 'shipped':
-                return jsonify({'error': f'Items can only be received on a shipped order (this one is {row.status})'}), 400
+                    return jsonify({'error': 'This order is received; only an admin can change what was received'}), 403
+            else:
+                ok, why = receivable(po, conn)
+                if not ok:
+                    return jsonify({'error': why}), 400
 
+            if po['is_commissary'] and po['status'] == 'shipped':
+                # On its way: only the commissary driver may change lines (store staff
+                # see them; they can change things once it is delivered)
+                signer = signer_for(conn, _get_user_location(conn) or po['location_id'])
+                if not signer.get('commissary_staff') and not (_has_role(ADMIN) and not signer.get('employee_guid')):
+                    return jsonify({'error': 'This order is on its way. Lines can be changed once it is '
+                                             'marked delivered (until then only the commissary driver can change them).',
+                                    'code': 'not_delivered'}), 403
+            else:
+                signer, refused = store_signer(conn, _get_user_location(conn) or po['location_id'])
+                if refused:
+                    return refused
+
+            sent = float(line.order_quantity or 0)
+            if qty is None or (qty == sent and qty > 0):
+                # all of it: unmarked while open (counts as received), marked once received
+                status, rq, rbase = ('received' if po['status'] == 'fulfilled' else None), None, None
+            elif qty == 0:
+                status, rq, rbase = 'returned', 0, 0
+            else:
+                if line.base_quantity is None or not sent:
+                    return jsonify({'error': "This line's unit has no conversion to the base unit, so a "
+                                             'partial amount cannot be counted. Mark it all or nothing.'}), 400
+                status, rq = 'received', qty
+                rbase = float(line.base_quantity) * qty / sent
+
+            changed = status is not None or rq is not None or note is not None
             conn.execute(text("""
                 UPDATE purchase_order_items SET
-                    received_status = :status,
-                    received_note   = :note,
-                    received_by     = CASE WHEN :status IS NULL THEN NULL ELSE :received_by END,
-                    received_at     = CASE WHEN :status IS NULL THEN NULL ELSE NOW() END
+                    received_status        = :status,
+                    received_quantity      = :rq,
+                    received_base_quantity = :rbase,
+                    received_note          = :note,
+                    received_by            = CASE WHEN :changed THEN :by    ELSE NULL END,
+                    received_at            = CASE WHEN :changed THEN NOW()  ELSE NULL END
                 WHERE id = :id
-            """), {
-                'id':          item_id,
-                'status':      status,
-                'note':        note,
-                'received_by': g.user.get('email'),
-            })
-        return jsonify({'status': 'ok'})
+            """), {'id': item_id, 'status': status, 'rq': rq, 'rbase': rbase, 'note': note,
+                   'changed': changed, 'by': signer['name']})
+            record_signoff(conn, signer, 'purchase_order.receive_line', 'purchase_order', po['id'],
+                           po['location_id'], line_id=item_id,
+                           note='all' if (rq is None and status != 'returned') else f'received {rq}')
+        return jsonify({'status': 'ok', 'received_status': status, 'received_quantity': rq})
+    except OperatorRequired:
+        return operator_required_response()
     except Exception as e:
         logger.error(f'receive_order_item: {e}')
         return jsonify({'error': str(e)}), 500
@@ -1194,38 +1285,106 @@ def ship_order(po_id):
         return jsonify({'error': str(e)}), 500
 
 
+@bp.route('/purchase-orders/<int:po_id>/deliver', methods=['POST'])
+@store_required
+def deliver_order(po_id):
+    """
+    Commissary order dropped off at the store: shipped -> delivered.
+    Signed by a commissary employee signed in by PIN on the store's device (an
+    admin's own login may do it too). received_at = now (the day usage counts it);
+    receive_by = the store's cutoff today, or the end of the day. The driver's
+    PIN session ends here, so nobody at the store works under the driver's name.
+    """
+    try:
+        with get_engine().begin() as conn:
+            po = conn.execute(text("""
+                SELECT status, is_commissary, location_id FROM purchase_orders WHERE id = :id FOR UPDATE
+            """), {'id': po_id}).fetchone()
+            if not po:
+                return jsonify({'error': 'Order not found'}), 404
+            if not po.is_commissary:
+                return jsonify({'error': 'Only commissary orders are marked delivered'}), 400
+            if po.status != 'shipped':
+                return jsonify({'error': f'Only a shipped order can be marked delivered (this one is {po.status})'}), 400
+            if not own_store_location(po.location_id, conn):
+                return jsonify({'error': "Mark it delivered on the receiving store's device"}), 403
+
+            signer = signer_for(conn, _get_user_location(conn) or po.location_id)
+            admin_own_login = _has_role(ADMIN) and not signer.get('employee_guid')
+            if not signer.get('commissary_staff') and not admin_own_login:
+                return jsonify({'error': 'Only commissary staff can mark an order delivered. '
+                                         'Sign in with your name under "Commissary staff".',
+                                'code': 'commissary_staff_required'}), 403
+
+            receive_by = receive_by_for(conn, po.location_id)
+            conn.execute(text("""
+                UPDATE purchase_orders SET
+                    status       = 'delivered',
+                    delivered_at = NOW(),
+                    delivered_by = :by,
+                    received_at  = NOW(),
+                    receive_by   = :rb,
+                    updated_at   = NOW()
+                WHERE id = :id
+            """), {'id': po_id, 'by': signer['name'], 'rb': receive_by})
+            record_signoff(conn, signer, 'purchase_order.deliver', 'purchase_order', po_id, po.location_id)
+
+            token = request.headers.get(SESSION_HEADER)
+            signed_out = bool(token and signer.get('employee_guid'))
+            if signed_out:
+                conn.execute(text("""
+                    UPDATE operator_sessions SET ended_at = NOW(), end_reason = 'delivered'
+                    WHERE token_hash = :h AND ended_at IS NULL
+                """), {'h': hash_token(token)})
+        return jsonify({'status': 'ok', 'delivered_by': signer['name'], 'receive_by': receive_by,
+                        'signed_out': signed_out})
+    except OperatorRequired:
+        return operator_required_response()
+    except Exception as e:
+        logger.error(f'deliver_order: {e}')
+        return jsonify({'error': str(e)}), 500
+
+
 @bp.route('/purchase-orders/<int:po_id>/fulfill', methods=['POST'])
 @store_required
 def fulfill_order(po_id):
     """
-    Store marks order as fulfilled after receiving.
-    Every line not marked is counted as received in full (marked received
-    by the person fulfilling). The order's received_at is set to now; an
-    admin can correct it later (PUT /purchase-orders/<id> received_at).
+    "Receive": the store confirms what arrived (store staff, PIN on a shared login).
+    Every line not changed counts as received in full. Allowed while the order can
+    be received (receiving.receivable): commissary orders delivered (or still
+    shipped if the drop-off was never marked), outside-vendor orders from their
+    delivery day. received_at keeps the drop-off time when there is one.
     Returns 'missing_base': lines kept without a base quantity (their unit
     has no conversion), which usage cannot count until fixed.
     """
-    data = request.get_json(force=True) or {}
+    data = request.get_json(force=True, silent=True) or {}
     note = data.get('notes')
+    finalize_now()
     try:
         with get_engine().begin() as conn:
-            po = conn.execute(text(
-                "SELECT status, location_id FROM purchase_orders WHERE id = :id"
-            ), {'id': po_id}).fetchone()
+            po = order_for_receiving(conn, po_id=po_id, lock=True)
             if not po:
                 return jsonify({'error': 'Order not found'}), 404
-            if not own_store_location(po.location_id, conn):
-                return jsonify({'error': 'Only the store receiving this order can fulfill it'}), 403
-            if po.status != 'shipped':
-                return jsonify({'error': f'Cannot fulfill order in {po.status} status'}), 400
+            if not own_store_location(po['location_id'], conn):
+                return jsonify({'error': 'Only the store receiving this order can receive it'}), 403
+            if po['status'] == 'fulfilled':
+                return jsonify({'error': 'This order is already received'}), 400
+            ok, why = receivable(po, conn)
+            if not ok:
+                return jsonify({'error': why}), 400
 
-            marked = conn.execute(text("""
+            signer, refused = store_signer(conn, _get_user_location(conn) or po['location_id'])
+            if refused:
+                return refused
+
+            marked = len(conn.execute(text("""
                 UPDATE purchase_order_items SET
                     received_status = 'received',
                     received_by     = :by,
                     received_at     = NOW()
                 WHERE purchase_order_id = :id AND received_status IS NULL
-            """), {'id': po_id, 'by': g.user.get('email')}).rowcount
+                RETURNING id
+            """), {'id': po_id, 'by': signer['name']}).fetchall())
 
             conn.execute(text("""
                 UPDATE purchase_orders SET
@@ -1236,16 +1395,20 @@ def fulfill_order(po_id):
                     notes        = COALESCE(:notes, notes),
                     updated_at   = NOW()
                 WHERE id = :id
-            """), {'id': po_id, 'by': g.user.get('email'), 'notes': note})
+            """), {'id': po_id, 'by': signer['name'], 'notes': note})
+            record_signoff(conn, signer, 'purchase_order.receive', 'purchase_order', po_id, po['location_id'],
+                           note=f"from {po['status']}; {marked} line(s) as sent")
 
             missing = conn.execute(text("""
                 SELECT product_name FROM purchase_order_items
                 WHERE purchase_order_id = :id AND received_status = 'received'
-                  AND base_quantity IS NULL
+                  AND COALESCE(received_base_quantity, base_quantity) IS NULL
                 ORDER BY product_name
             """), {'id': po_id}).fetchall()
-        return jsonify({'status': 'ok', 'marked_received': marked,
+        return jsonify({'status': 'ok', 'marked_received': marked, 'received_by': signer['name'],
                         'missing_base': [r.product_name for r in missing]})
+    except OperatorRequired:
+        return operator_required_response()
     except Exception as e:
         logger.error(f'fulfill_order: {e}')
         return jsonify({'error': str(e)}), 500

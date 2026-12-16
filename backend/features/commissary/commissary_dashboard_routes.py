@@ -73,6 +73,8 @@ def _order_rows(conn, status, today, tomorrow, limit=LIST_LIMIT):
 @bp.route('/commissary-dashboard', methods=['GET'])
 @comm_required
 def get_commissary_dashboard():
+    from features.purchase_orders.purchase_order_routes import finalize_now
+    finalize_now()            # orders past their receiving time are received first
     today    = datetime.now(ZoneInfo(STORE_TZ)).date()
     tomorrow = today + timedelta(days=1)
     try:
@@ -90,7 +92,7 @@ def get_commissary_dashboard():
             """), {'today': today}).fetchone()
             counts['shipped_today'] = conn.execute(text("""
                 SELECT COUNT(*) FROM purchase_orders
-                WHERE is_commissary = TRUE AND status IN ('shipped', 'fulfilled')
+                WHERE is_commissary = TRUE AND status IN ('shipped', 'delivered', 'fulfilled')
                   AND shipped_at IS NOT NULL
                   AND (shipped_at AT TIME ZONE :tz)::date = :today
             """), {'tz': STORE_TZ, 'today': today}).scalar()

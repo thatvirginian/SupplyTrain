@@ -28,7 +28,7 @@ export default function PurchaseOrderDetailPage() {
   const { id }   = useParams()
   const navigate = useNavigate()
   const { isAdmin, isManager, isComm, isCommGM, isCommUser, isStore, isGM } = useAuth()
-  const { shared: operatorShared, openSignIn } = useOperator()
+  const { shared: operatorShared, openSignIn, refresh: refreshOperator, operator } = useOperator()
 
   const [order,   setOrder]   = useState(null)
   const [loading, setLoading] = useState(true)
@@ -43,8 +43,9 @@ export default function PurchaseOrderDetailPage() {
   // Sections (commissary)
   const [collapsedSections, setCollapsedSections] = useState(new Set())
 
-  // Receive mode (shipped state)
+  // Receive mode (delivered / shipped / outside order on its delivery day)
   const [receiveNotes,   setReceiveNotes]   = useState({})  // item.id → note
+  const [delivering,     setDelivering]     = useState(false)
   const [fulfillNote,    setFulfillNote]    = useState('')
   const [fulfilling,     setFulfilling]     = useState(false)
   // Message from the last action (refused edit, fulfill warning)
@@ -161,31 +162,73 @@ export default function PurchaseOrderDetailPage() {
     }
   }
 
-  // ── Receive item (shipped state) ───────────────────────────────────────────
-  const handleReceiveItem = async (item, status) => {
-    const current = item.received_status
-    const newStatus = current === status ? null : status  // toggle off if same
-    updateItemLocally(item.id, { received_status: newStatus })
+  // ── Receiving ──────────────────────────────────────────────────────────────
+  // Every line counts as received in full unless changed. received_quantity:
+  // null = all of it, 0 = nothing kept (returned), other = what arrived.
+  const receiveError = async (e, fallback) => {
+    if (e.response?.data?.code === 'store_staff_required') {
+      setActionMsg({ kind: 'error', text: e.response.data.error })
+      try { await openSignIn() } catch { /* closed */ }
+      return
+    }
+    setActionMsg({ kind: 'error', text: apiError(e, fallback) })
+  }
+
+  const handleReceiveItem = async (item, qty, note) => {
+    const sent = Number(item.order_quantity)
+    const value = (qty === null || qty === '' || Number(qty) === sent) ? null : Number(qty)
+    if (value !== null && (isNaN(value) || value < 0)) {
+      setActionMsg({ kind: 'error', text: `${item.product_name}: enter the amount that arrived (0 or more)` })
+      return
+    }
+    const before = { received_quantity: item.received_quantity, received_status: item.received_status,
+                     received_note: item.received_note }
+    const nextNote = note !== undefined ? note : (receiveNotes[item.id] ?? item.received_note ?? null)
+    updateItemLocally(item.id, {
+      received_quantity: value === 0 ? 0 : value,
+      received_status:   value === 0 ? 'returned' : (value === null ? (order.status === 'fulfilled' ? 'received' : null) : 'received'),
+      received_note:     nextNote || null,
+    })
     setSavingItems(prev => new Set(prev).add(item.id))
     try {
       await axios.put(`/api/purchase-order-items/${item.id}/receive`, {
-        received_status: newStatus,
-        received_note:   receiveNotes[item.id] || null,
+        received_quantity: value,
+        received_note:     nextNote || null,
       })
     } catch (e) {
-      updateItemLocally(item.id, { received_status: current })
-      setActionMsg({ kind: 'error', text: `${item.product_name}: ${apiError(e, 'not saved')}` })
+      updateItemLocally(item.id, before)
+      await receiveError(e, `${item.product_name}: not saved`)
     } finally {
       setSavingItems(prev => { const n = new Set(prev); n.delete(item.id); return n })
     }
   }
 
-  // ── Fulfill order ──────────────────────────────────────────────────────────
+  // ── Delivered (commissary driver, on the store's device) ───────────────────
+  const handleDeliver = async () => {
+    setActionMsg(null)
+    // The driver picks their own name (under "Commissary staff") and enters their PIN
+    if (operatorShared) {
+      try { await openSignIn() } catch { return }
+    }
+    if (!confirm('Mark this order as delivered (dropped off at the store)?')) return
+    setDelivering(true)
+    try {
+      await axios.post(`/api/purchase-orders/${id}/deliver`)
+      fetchOrder()
+    } catch (e) {
+      setActionMsg({ kind: 'error', text: apiError(e, 'Could not mark it delivered.') })
+    } finally {
+      setDelivering(false)
+      refreshOperator?.()                 // the driver is signed out after the drop-off
+    }
+  }
+
+  // ── Receive the whole order ────────────────────────────────────────────────
   const handleFulfill = async () => {
-    const unmarked = (order.items || []).filter(i => !i.received_status).length
-    const msg = unmarked
-      ? `Mark this order as fulfilled? The ${unmarked} item${unmarked === 1 ? '' : 's'} not marked will be counted as received in full. This cannot be undone.`
-      : 'Mark this order as fulfilled? This cannot be undone.'
+    const changed = (order.items || []).filter(i => i.received_status === 'returned' || i.received_quantity != null).length
+    const msg = changed
+      ? `Receive this order? ${changed} item${changed === 1 ? '' : 's'} changed; everything else counts as received in full. This cannot be undone.`
+      : 'Receive this order? Everything counts as received in full. This cannot be undone.'
     if (!confirm(msg)) return
     setFulfilling(true)
     setActionMsg(null)
@@ -194,13 +237,13 @@ export default function PurchaseOrderDetailPage() {
       const missing = res.data?.missing_base || []
       if (missing.length) {
         setActionMsg({ kind: 'warning', text:
-          `Fulfilled. ${missing.length} item${missing.length === 1 ? ' has' : 's have'} no base quantity ` +
+          `Received. ${missing.length} item${missing.length === 1 ? ' has' : 's have'} no base quantity ` +
           `(the unit has no conversion), so usage can't count ${missing.length === 1 ? 'it' : 'them'} yet: ${missing.join(', ')}. ` +
           'Add the conversion on the product, then an admin re-saves the quantity.' })
       }
       fetchOrder()
     } catch (e) {
-      setActionMsg({ kind: 'error', text: apiError(e, 'Could not fulfill the order.') })
+      await receiveError(e, 'Could not receive the order.')
     } finally {
       setFulfilling(false)
     }
@@ -315,6 +358,7 @@ export default function PurchaseOrderDetailPage() {
   const isOpen      = order.status === 'open'
   const isAccepted  = order.status === 'accepted'
   const isShipped   = order.status === 'shipped'
+  const isDelivered = order.status === 'delivered'
   const isFulfilled = order.status === 'fulfilled'
   const canDelete   = isAdmin
   // Commissary orders from accepted to picked are picked on the pick screen
@@ -333,8 +377,23 @@ export default function PurchaseOrderDetailPage() {
   const canShip     = order.is_commissary
     ? (isCommUser && (order.status === 'picked' || (isAdmin && isPickPhase)))
     : (isAccepted && (isCommGM || isAdmin))
-  const canFulfill  = isShipped && (isAdmin || isStoreSide)
-  const canReceive  = canFulfill
+  // Receiving (server decides when: order.receivable). Receive mode shows the
+  // received amounts: commissary orders shipped / delivered, outside orders on their day.
+  const receiveMode = isShipped || isDelivered || (!order.is_commissary && order.receivable)
+  const canReceive  = !!order.receivable && (isAdmin || isStoreSide)
+  const canFulfill  = canReceive
+  // On its way (commissary, shipped): only the driver changes lines; store staff see them
+  const driverOnly   = order.is_commissary && isShipped
+  const canEditLines = canReceive && (!driverOnly || isAdmin || !!operator?.from_commissary)
+  const canDeliver  = order.is_commissary && isShipped && (isAdmin || isStoreSide)
+  const fmtTime = (d) => d ? new Date(d).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : ''
+  const fmtWhen = (d) => {
+    if (!d) return ''
+    const t = new Date(d)
+    // midnight = "end of day"
+    if (t.getHours() === 0 && t.getMinutes() === 0) return 'the end of the day'
+    return fmtTime(d)
+  }
 
   const shortCol = isEditable && !isOpen && !isFulfilled     // short toggle (admin while picking)
   const delCol   = canDelete && !isFulfilled
@@ -352,51 +411,47 @@ export default function PurchaseOrderDetailPage() {
     const hasError   = itemSaveError[item.id]
     const isEditingQ = editingItem === item.id
 
-    if (isShipped) {
-      // ── Receive mode ───────────────────────────────────────────────────────
+    if (receiveMode) {
+      // ── Receive mode: every line is received in full unless changed ────────
+      const sent     = Number(item.order_quantity)
+      const returned = item.received_status === 'returned'
+      const got      = returned ? 0 : (item.received_quantity != null ? Number(item.received_quantity) : sent)
+      const changed  = returned || item.received_quantity != null
       return (
-        <div key={item.id} className={`order-row ${item.received_status === 'returned' ? 'order-row-short' : ''}`}
-          style={{ gridTemplateColumns: '1fr 80px 80px 80px 100px 40px' }}>
+        <div key={item.id} className={`order-row receive-row ${changed ? 'is-changed' : ''} ${returned ? 'order-row-short' : ''}`}
+          style={{ gridTemplateColumns: '1fr 70px 70px 96px 110px 1fr' }}>
           <div className="order-cell order-cell-name">
             <span className="order-product-name">{item.product_name}</span>
-            {item.is_short && <span className="order-short-badge">short</span>}
+            {item.is_short && <span className="order-short-badge" title="The commissary sent less than asked">short</span>}
+            {isSaving && <span style={{ fontSize: '0.65rem', color: 'var(--text-muted)', marginLeft: '0.3rem' }}>saving…</span>}
           </div>
-          <div className="order-cell order-cell-qty" style={{ textAlign: 'right' }}>
-            {item.order_quantity}
-          </div>
+          <div className="order-cell order-cell-qty" style={{ textAlign: 'right' }} title="Sent">{item.order_quantity}</div>
           <div className="order-cell order-cell-unit">{item.order_unit || '—'}</div>
-          <div className="order-cell" style={{ display: 'flex', gap: '4px' }}>
-            <button
-              className={`btn btn-sm ${item.received_status === 'received' ? 'btn-primary' : 'btn-secondary'}`}
-              style={{ fontSize: '0.65rem', padding: '0.2rem 0.4rem' }}
-              disabled={!canReceive}
-              onClick={() => handleReceiveItem(item, 'received')}>
-              ✓
-            </button>
-            <button
-              className={`btn btn-sm ${item.received_status === 'returned' ? 'btn-danger' : 'btn-secondary'}`}
-              style={{ fontSize: '0.65rem', padding: '0.2rem 0.4rem' }}
-              disabled={!canReceive}
-              onClick={() => handleReceiveItem(item, 'returned')}>
-              ↩
-            </button>
+          <div className="order-cell">
+            <NumericInput key={`${item.id}-${got}`} className="input receive-qty-input"
+              defaultValue={got} disabled={!canEditLines} aria-label={`Received ${item.product_name}`}
+              onBlur={e => { if (Number(e.target.value) !== got) handleReceiveItem(item, e.target.value === '' ? null : e.target.value) }}
+              onKeyDown={e => e.key === 'Enter' && e.target.blur()} />
+          </div>
+          <div className="order-cell receive-state">
+            {!changed && <span className="receive-ok">✓ All</span>}
+            {changed && !returned && <span className="receive-short">Got {got}</span>}
+            {returned && <span className="receive-none">None</span>}
+            {canEditLines && (changed
+              ? <button className="btn btn-ghost btn-sm" onClick={() => handleReceiveItem(item, null)} title="Back to: all of it arrived">Undo</button>
+              : <button className="btn btn-ghost btn-sm" onClick={() => handleReceiveItem(item, 0)} title="Nothing kept (returned / not delivered)">None</button>)}
           </div>
           <div className="order-cell">
-            <input className="input" style={{ fontSize: '0.7rem', padding: '0.2rem 0.4rem' }}
-              placeholder="Note..." disabled={!canReceive}
-              value={receiveNotes[item.id] || item.received_note || ''}
-              onChange={e => setReceiveNotes(prev => ({ ...prev, [item.id]: e.target.value }))}
-              onBlur={async e => {
-                if (item.received_status) {
-                  await axios.put(`/api/purchase-order-items/${item.id}/receive`, {
-                    received_status: item.received_status,
-                    received_note:   e.target.value || null,
-                  })
-                }
-              }} />
-          </div>
-          <div className="order-cell" style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>
-            {item.received_status || ''}
+            {(canEditLines || item.received_note) && (
+              <input className="input" style={{ fontSize: '0.7rem', padding: '0.2rem 0.4rem' }}
+                placeholder="Note..." disabled={!canEditLines}
+                value={receiveNotes[item.id] ?? item.received_note ?? ''}
+                onChange={e => setReceiveNotes(prev => ({ ...prev, [item.id]: e.target.value }))}
+                onBlur={e => {
+                  if ((e.target.value || null) !== (item.received_note || null))
+                    handleReceiveItem(item, item.received_status === 'returned' ? 0 : item.received_quantity, e.target.value)
+                }} />
+            )}
           </div>
         </div>
       )
@@ -418,6 +473,11 @@ export default function PurchaseOrderDetailPage() {
           )}
           {isFulfilled && item.received_status === 'returned' && (
             <span className="order-short-badge" title={item.received_note || 'Returned: counted as 0 received'}>returned</span>
+          )}
+          {isFulfilled && item.received_status === 'received' && item.received_quantity != null && (
+            <span className="order-short-badge" title={`${item.received_note ? item.received_note + ' · ' : ''}by ${item.received_by || '?'}`}>
+              got {Number(item.received_quantity)}
+            </span>
           )}
           {item.edited_by && !item.is_short && (
             <span className="order-edited-badge"
@@ -549,10 +609,17 @@ export default function PurchaseOrderDetailPage() {
               {order.is_commissary && operatorShared ? 'Ship (enter PIN)' : 'Mark Shipped'}
             </button>
           )}
+          {canDeliver && (
+            <button className={`btn ${isAdmin && !isStoreSide ? 'btn-secondary' : 'btn-primary'}`} disabled={delivering}
+              title="Commissary staff: mark it dropped off at this store"
+              onClick={handleDeliver}>
+              {delivering ? 'Saving...' : (operatorShared ? 'Delivered (driver PIN)' : 'Mark Delivered')}
+            </button>
+          )}
           {canFulfill && (
-            <button className="btn btn-primary" disabled={fulfilling}
+            <button className={`btn ${isShipped && order.is_commissary ? 'btn-secondary' : 'btn-primary'}`} disabled={fulfilling}
               onClick={handleFulfill}>
-              {fulfilling ? 'Fulfilling...' : 'Mark Fulfilled'}
+              {fulfilling ? 'Receiving...' : 'Receive Order'}
             </button>
           )}
           {!isOpen && isAdmin && (
@@ -571,6 +638,29 @@ export default function PurchaseOrderDetailPage() {
           style={{ marginBottom: '1rem', display: 'flex', justifyContent: 'space-between', gap: '1rem' }}>
           <span>{actionMsg.text}</span>
           <button className="btn btn-ghost btn-sm" onClick={() => setActionMsg(null)}>✕</button>
+        </div>
+      )}
+
+      {/* Receiving status */}
+      {(isShipped || isDelivered || (order.receivable && !order.is_commissary) || (isFulfilled && order.auto_received)) && (
+        <div className={`receive-banner no-print ${isDelivered || order.receivable ? 'is-active' : ''}`}>
+          {isShipped && order.is_commissary && (
+            <span><strong>On its way.</strong> When it's dropped off, the driver taps <em>Delivered</em> here and enters their PIN.
+              {' '}You can change lines once it's delivered{canReceive ? ' (if the drop-off was missed, you can still receive the whole order)' : ''}.</span>
+          )}
+          {isDelivered && (
+            <span><strong>Delivered</strong>{order.delivered_by ? ` by ${order.delivered_by}` : ''} at {fmtTime(order.delivered_at)}.
+              {' '}Everything counts as received unless you change it. Changes until <strong>{fmtWhen(order.receive_by)}</strong>,
+              then it's received automatically.</span>
+          )}
+          {!order.is_commissary && order.receivable && (
+            <span><strong>Delivery day.</strong> Everything counts as received unless you change it.
+              It's received automatically at the end of the day.</span>
+          )}
+          {isFulfilled && order.auto_received && (
+            <span>Received automatically{order.fulfilled_at ? ` at ${fmtWhen(order.fulfilled_at)}` : ''}.
+              Lines nobody changed counted as received in full.</span>
+          )}
         </div>
       )}
 
@@ -634,6 +724,14 @@ export default function PurchaseOrderDetailPage() {
             </div>
           )}
 
+          {order.delivered_at && (
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.3rem' }}>
+              <span style={{ color: 'var(--text-muted)', fontWeight: 600, fontSize: '0.65rem', textTransform: 'uppercase' }}>Delivered</span>
+              <span>{new Date(order.delivered_at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}</span>
+              <span style={{ color: 'var(--text-muted)', fontSize: '0.7rem' }}>by {order.delivered_by}</span>
+            </div>
+          )}
+
           {order.fulfilled_at && (
             <div style={{ display: 'flex', alignItems: 'center', gap: '0.3rem' }}>
               <span style={{ color: 'var(--text-muted)', fontWeight: 600, fontSize: '0.65rem', textTransform: 'uppercase' }}>Fulfilled</span>
@@ -651,7 +749,7 @@ export default function PurchaseOrderDetailPage() {
 
           {canFulfill && (
             <input className="input" style={{ flex: 1, minWidth: '160px', maxWidth: '260px', padding: '0.2rem 0.5rem', fontSize: '0.75rem' }}
-              placeholder="Fulfillment note..."
+              placeholder="Receiving note..."
               value={fulfillNote}
               onChange={e => setFulfillNote(e.target.value)} />
           )}
@@ -664,17 +762,17 @@ export default function PurchaseOrderDetailPage() {
         <div className="card-header">
           <h2 className="card-title">{order.items?.length || 0} items</h2>
           <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
-            {order.is_commissary && !isShipped && (
+            {order.is_commissary && !receiveMode && !isFulfilled && (
               <span style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>
                 Auto-saves · syncs every 30s
               </span>
             )}
-            {isShipped && (
+            {receiveMode && (
               <span style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>
-                ✓ Received &nbsp;·&nbsp; ↩ Returned
+                Sent · Received: change only what's wrong
               </span>
             )}
-            {isOpen && isManager && (
+            {isOpen && isManager && !receiveMode && (
               <button className="btn btn-secondary btn-sm"
                 onClick={() => setShowAddItem(s => !s)}>
                 {showAddItem ? 'Cancel' : '+ Add Item'}
@@ -728,20 +826,20 @@ export default function PurchaseOrderDetailPage() {
         )}
 
         {/* Receive mode header */}
-        {isShipped && (
+        {receiveMode && (
           <div className="order-row order-row-header"
-            style={{ gridTemplateColumns: '1fr 80px 80px 80px 100px 40px' }}>
+            style={{ gridTemplateColumns: '1fr 70px 70px 96px 110px 1fr' }}>
             <div className="order-cell">Product</div>
-            <div className="order-cell order-cell-qty">Qty</div>
+            <div className="order-cell order-cell-qty" style={{ textAlign: 'right' }}>Sent</div>
             <div className="order-cell order-cell-unit">Unit</div>
-            <div className="order-cell">Status</div>
-            <div className="order-cell">Note</div>
+            <div className="order-cell">Received</div>
             <div className="order-cell" />
+            <div className="order-cell">Note</div>
           </div>
         )}
 
         {/* Commissary sections */}
-        {order.is_commissary && order.sections?.length > 0 && !isShipped ? (
+        {order.is_commissary && order.sections?.length > 0 && !receiveMode ? (
           <>
             <div className="order-row order-row-header" style={{ gridTemplateColumns: commCols }}>
               <div className="order-cell">Product</div>
@@ -779,7 +877,7 @@ export default function PurchaseOrderDetailPage() {
           </>
         ) : (
           <>
-            {!isShipped && (
+            {!receiveMode && (
               <div className="order-row order-row-header" style={{ gridTemplateColumns: order.is_commissary ? commCols : poCols }}>
                 <div className="order-cell">Product</div>
                 {!order.is_commissary && <div className="order-cell order-cell-code">Vendor Code</div>}
