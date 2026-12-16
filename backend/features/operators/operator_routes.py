@@ -12,10 +12,13 @@
 #   GET     /api/operator-session                current_operator_session
 #   GET     /api/operator-sign-in/people         sign_in_people
 #           The employees clocked in at this location on Toast (has_pin tells
-#           who can sign in). When Toast cannot be asked: everyone with a PIN.
+#           who can sign in). On a store's device, commissary staff with a PIN
+#           who are clocked in at a commissary are listed too (from_commissary).
+#           When Toast cannot be asked: everyone with a PIN.
 #   POST    /api/operator-session                start_operator_session  {employee_guid, pin}
-#           Checks: the person has a PIN, is not locked, is clocked in here (when
-#           Toast can be asked), and the PIN is right.
+#           Checks: the person has a PIN, is not locked, is clocked in here (or,
+#           on a store's device, at a commissary) when Toast can be asked, and
+#           the PIN is right. The session keeps where they were clocked in.
 #   DELETE  /api/operator-session                end_operator_session
 #
 # Admin:
@@ -76,6 +79,38 @@ def _toast_clocked_in(location_id):
         return None, None
 
 
+def _is_commissary(conn, location_id):
+    return bool(conn.execute(text("SELECT is_commissary FROM locations WHERE store_guid::text = :id"),
+                             {'id': str(location_id)}).scalar())
+
+
+def _other_commissaries(conn, location_id):
+    """{location_id: name} of the commissaries, when this device is a store's (else {})."""
+    if not location_id or _is_commissary(conn, location_id):
+        return {}
+    return {r.id: r.location_name for r in conn.execute(text("""
+        SELECT store_guid::text AS id, location_name FROM locations WHERE is_commissary
+    """)).fetchall()}
+
+
+def _commissary_clocked_in(commissaries):
+    """{employee guid: (commissary id, name, employee)} for people clocked in at those commissaries.
+    A commissary Toast cannot be asked about is skipped."""
+    out = {}
+    if not commissaries or not toast_api.is_configured():
+        return out
+    for cid, cname in commissaries.items():
+        try:
+            clocked = toast_api.get_clocked_in(cid)
+            employees = {e['guid']: e for e in toast_api.get_employees(cid) if e.get('guid')}
+        except toast_api.ToastError as e:
+            logger.warning(f'Toast clocked-in check for commissary {cid}: {e}')
+            continue
+        for guid in clocked:
+            out.setdefault(guid, (cid, cname, employees.get(guid)))
+    return out
+
+
 # =============================================================================
 # Sign-in
 # =============================================================================
@@ -95,7 +130,8 @@ def current_operator_session():
         'shared':        shared,
         'idle_minutes':  IDLE_MINUTES,
         'pin_length':    PIN_LENGTH,
-        'operator':      ({'name': s['display_name'], 'employee_guid': s['toast_employee_guid']}
+        'operator':      ({'name': s['display_name'], 'employee_guid': s['toast_employee_guid'],
+                           'from_commissary': bool(s['commissary_staff'])}
                           if s else None),
     })
 
@@ -111,6 +147,7 @@ def sign_in_people():
             SELECT toast_employee_guid, display_name, locked_until > NOW() AS locked
             FROM employee_pins
         """)).mappings().all()}
+        commissaries = _other_commissaries(conn, location_id)
 
     clocked, employees = _toast_clocked_in(location_id)
     if clocked is None:
@@ -126,8 +163,18 @@ def sign_in_people():
             name = toast_api.display_name(e) if e else (p['display_name'] if p else 'Unknown')
             people.append({'employee_guid': guid, 'name': name, 'has_pin': bool(p),
                            'locked': bool(p and p['locked'])})
+        # On a store's device: commissary staff (with a PIN) clocked in at a commissary
+        here = set(clocked)
+        for guid, (cid, cname, e) in _commissary_clocked_in(commissaries).items():
+            p = pins.get(guid)
+            if guid in here or not p:
+                continue
+            people.append({'employee_guid': guid,
+                           'name': toast_api.display_name(e) if e else p['display_name'],
+                           'has_pin': True, 'locked': bool(p['locked']),
+                           'from_commissary': True, 'commissary_name': cname})
         source = 'toast'
-    people.sort(key=lambda x: (not x['has_pin'], x['name'].lower()))
+    people.sort(key=lambda x: (bool(x.get('from_commissary')), not x['has_pin'], x['name'].lower()))
     return jsonify({'location_id': location_id, 'source': source, 'people': people,
                     'pin_length': PIN_LENGTH,
                     'toast': 'ok' if source == 'toast' else
@@ -162,11 +209,20 @@ def start_operator_session():
             return jsonify({'error': f"Too many wrong PINs. Try again in {int(p['locked_minutes'] or 1)} "
                                      f"minute(s), or ask an admin to unlock.", 'code': 'locked'}), 423
 
-        # Must be clocked in here, when Toast can tell us.
+        # Must be clocked in here (or, on a store's device, at a commissary),
+        # when Toast can tell us.
         clocked, employees = _toast_clocked_in(location_id)
-        if clocked is not None and guid not in clocked:
-            return jsonify({'error': 'You are not clocked in here on Toast. Clock in first.',
-                            'code': 'not_clocked_in'}), 403
+        clocked_in_at = None
+        if clocked is not None:
+            if guid in clocked:
+                clocked_in_at = location_id
+            else:
+                comm = _commissary_clocked_in(_other_commissaries(conn, location_id)).get(guid)
+                if not comm:
+                    return jsonify({'error': 'You are not clocked in here on Toast. Clock in first.',
+                                    'code': 'not_clocked_in'}), 403
+                clocked_in_at = comm[0]
+                employees = {guid: comm[2]} if comm[2] else {}
 
         if not check_password_hash(p['pin_hash'], pin):
             tries = p['failed_pin_count'] + 1
@@ -200,15 +256,18 @@ def start_operator_session():
             """), {'h': hash_token(old)})
         token = secrets.token_urlsafe(32)
         conn.execute(text("""
-            INSERT INTO operator_sessions (token_hash, employee_pin_id, location_id, login_email)
-            VALUES (:h, :pid, :lid, :email)
+            INSERT INTO operator_sessions (token_hash, employee_pin_id, location_id, login_email,
+                                           clocked_in_location_id)
+            VALUES (:h, :pid, :lid, :email, :clid)
         """), {'h': hash_token(token), 'pid': p['id'], 'lid': location_id,
-               'email': g.user.get('email')})
+               'email': g.user.get('email'), 'clid': clocked_in_at})
         conn.execute(text("""
             UPDATE employee_pins SET failed_pin_count = 0, locked_until = NULL, last_used_at = NOW()
             WHERE id = :id
         """), {'id': p['id']})
-    return jsonify({'token': token, 'operator': {'name': name, 'employee_guid': guid},
+    from_commissary = bool(clocked_in_at and str(clocked_in_at) != str(location_id))
+    return jsonify({'token': token,
+                    'operator': {'name': name, 'employee_guid': guid, 'from_commissary': from_commissary},
                     'idle_minutes': IDLE_MINUTES})
 
 
