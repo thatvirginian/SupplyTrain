@@ -89,6 +89,7 @@ export function OperatorBar() {
       {operator ? <>
         <span className="operator-bar-label">Signed in:</span>
         <strong>{operator.name}</strong>
+        {operator.from_commissary && <span className="operator-bar-tag">Commissary</span>}
         <button className="operator-bar-btn" onClick={() => openSignIn().catch(() => {})}>Switch</button>
         <button className="operator-bar-btn" onClick={signOut}>Sign out</button>
       </> : <>

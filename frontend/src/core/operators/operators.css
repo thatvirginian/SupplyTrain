@@ -164,3 +164,17 @@
 }
 .op-key.is-small { font-size: 0.9rem; font-weight: 500; }
 .op-key:active:not(:disabled) { background: var(--bg-hover, #eee); }
+
+/* Commissary staff signed in on a store's device */
+.operator-bar-tag,
+.op-comm-tag {
+  font-size:     0.68rem;
+  font-weight:   600;
+  padding:       0.05rem 0.4rem;
+  border-radius: 999px;
+  background:    rgba(37, 99, 235, 0.1);
+  color:         #1d4ed8;
+  margin-left:   0.35rem;
+  white-space:   nowrap;
+}
+.op-comm-toggle { margin-top: 0.75rem; display: block; }

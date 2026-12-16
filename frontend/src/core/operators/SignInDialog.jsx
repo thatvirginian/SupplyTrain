@@ -4,6 +4,8 @@ import axios from 'axios'
 // Sign-in box: tap your name, then your 6-digit PIN.
 // The names are the people clocked in here on Toast. Only those an admin gave
 // a PIN can sign in. When Toast cannot be asked, everyone with a PIN is shown.
+// On a store's device, commissary staff clocked in at a commissary (e.g. a
+// driver dropping off an order) are listed in their own group, folded away.
 
 const PIN_LENGTH = 6
 
@@ -16,6 +18,7 @@ export default function SignInDialog({ current, onSignedIn, onClose }) {
   const [person,  setPerson]  = useState(null)
   const [pin,     setPin]     = useState('')
   const [busy,    setBusy]    = useState(false)
+  const [showComm, setShowComm] = useState(false)
 
   useEffect(() => {
     axios.get('/api/operator-sign-in/people')
@@ -62,6 +65,22 @@ export default function SignInDialog({ current, onSignedIn, onClose }) {
     return () => window.removeEventListener('keydown', onKey)
   })
 
+  const local     = (people || []).filter(p => !p.from_commissary)
+  const commStaff = (people || []).filter(p => p.from_commissary)
+  const nameButton = p => (
+    <button key={p.employee_guid} className={`op-name ${p.has_pin ? '' : 'is-no-pin'}`}
+      disabled={p.locked}
+      onClick={() => {
+        if (!p.has_pin) { setError(`${p.name} does not have a PIN yet. Ask an admin to set one.`); return }
+        setPerson(p); setPin(''); setError(null)
+      }}>
+      {toast === 'ok' && <span className="op-dot" title={p.from_commissary ? `Clocked in at ${p.commissary_name}` : 'Clocked in on Toast'} />}
+      {p.name}
+      {p.from_commissary && <span className="op-comm-tag">{p.commissary_name || 'Commissary'}</span>}
+      {p.locked && <span className="op-locked">locked</span>}
+      {!p.has_pin && <span className="op-locked op-no-pin">no PIN</span>}
+    </button>
+  )
 
   return (
     <div className="op-overlay" onClick={onClose}>
@@ -83,9 +102,10 @@ export default function SignInDialog({ current, onSignedIn, onClose }) {
         {!person && (
           <div className="op-body">
             {people === null && <div className="op-muted">Loading...</div>}
-            {people && people.length === 0 && !error && (
+            {people && local.length === 0 && !error && (
               <div className="op-muted">
-                {toast === 'ok' ? 'Nobody is clocked in here on Toast. Clock in first.'
+                {toast === 'ok' ? (commStaff.length ? 'Nobody from this store is clocked in on Toast.'
+                                                    : 'Nobody is clocked in here on Toast. Clock in first.')
                   : 'Nobody has a PIN yet. An admin gives PINs under Admin → Employee PINs.'}
               </div>
             )}
@@ -93,20 +113,14 @@ export default function SignInDialog({ current, onSignedIn, onClose }) {
               <div className="op-muted op-small">Toast could not be checked for who is clocked in, so everyone with a PIN is shown.</div>
             )}
             <div className="op-names">
-              {people && people.map(p => (
-                <button key={p.employee_guid} className={`op-name ${p.has_pin ? '' : 'is-no-pin'}`}
-                  disabled={p.locked}
-                  onClick={() => {
-                    if (!p.has_pin) { setError(`${p.name} does not have a PIN yet. Ask an admin to set one.`); return }
-                    setPerson(p); setPin(''); setError(null)
-                  }}>
-                  {toast === 'ok' && <span className="op-dot" title="Clocked in on Toast" />}
-                  {p.name}
-                  {p.locked && <span className="op-locked">locked</span>}
-                  {!p.has_pin && <span className="op-locked op-no-pin">no PIN</span>}
-                </button>
-              ))}
+              {local.map(nameButton)}
             </div>
+            {commStaff.length > 0 && <>
+              <button className="op-link op-comm-toggle" onClick={() => setShowComm(v => !v)}>
+                {showComm ? '▾' : '▸'} Commissary staff ({commStaff.length})
+              </button>
+              {showComm && <div className="op-names">{commStaff.map(nameButton)}</div>}
+            </>}
           </div>
         )}
 

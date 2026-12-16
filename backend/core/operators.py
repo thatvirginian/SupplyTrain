@@ -18,7 +18,8 @@
 # only its sha256 in operator_sessions and ends a session after IDLE_MINUTES
 # without use. A session only counts for the login that started it.
 #
-#   signer_for(conn, location_id)   -> {'employee_guid', 'name', 'login_email'}
+#   signer_for(conn, location_id)   -> {'employee_guid', 'name', 'login_email',
+#                                       'clocked_in_location_id', 'commissary_staff'}
 #                                      raises OperatorRequired on a shared login
 #                                      with nobody signed in
 #   current_session(conn, location_id=None, touch=True) -> session dict or None
@@ -87,9 +88,13 @@ def current_session(conn, location_id=None, touch=True):
     s = conn.execute(text("""
         SELECT s.id, s.employee_pin_id, s.location_id, s.started_at, s.last_seen_at,
                s.last_seen_at < NOW() - make_interval(mins => :idle) AS idle,
-               p.display_name, p.toast_employee_guid
+               p.display_name, p.toast_employee_guid, s.clocked_in_location_id,
+               (s.clocked_in_location_id IS NOT NULL
+                AND s.clocked_in_location_id <> s.location_id
+                AND COALESCE(cl.is_commissary, FALSE)) AS commissary_staff
         FROM operator_sessions s
         JOIN employee_pins p ON p.id = s.employee_pin_id
+        LEFT JOIN locations cl ON cl.store_guid::text = s.clocked_in_location_id
         WHERE s.token_hash = :h AND s.ended_at IS NULL
           AND LOWER(COALESCE(s.login_email, '')) = :email
     """), {'h': hash_token(token), 'idle': IDLE_MINUTES, 'email': _login_email()}).mappings().fetchone()
@@ -115,21 +120,26 @@ def signer_for(conn, location_id):
         conn.execute(text("UPDATE employee_pins SET last_used_at = NOW() WHERE id = :id"),
                      {'id': s['employee_pin_id']})
         return {'employee_guid': s['toast_employee_guid'], 'name': s['display_name'],
-                'login_email': g.user.get('email')}
+                'login_email': g.user.get('email'),
+                'clocked_in_location_id': s['clocked_in_location_id'],
+                'commissary_staff': bool(s['commissary_staff'])}
     if is_shared_login(conn, location_id):
         raise OperatorRequired()
     # A personal login (e.g. an admin) signs as itself: shown by the part of its
     # email before the @ ("ernesto.g"); the full email is kept in login_email
     email = g.user.get('email') or 'unknown'
-    return {'employee_guid': None, 'name': email.split('@')[0], 'login_email': email}
+    return {'employee_guid': None, 'name': email.split('@')[0], 'login_email': email,
+            'clocked_in_location_id': None, 'commissary_staff': False}
 
 
 def record_signoff(conn, signer, action, entity_type, entity_id, location_id,
                    line_id=None, note=None):
     conn.execute(text("""
         INSERT INTO operator_signoffs (toast_employee_guid, signer_name, login_email, location_id,
-                                       action, entity_type, entity_id, line_id, note)
-        VALUES (:guid, :name, :email, :lid, :action, :etype, :eid, :line, :note)
+                                       action, entity_type, entity_id, line_id, note,
+                                       clocked_in_location_id)
+        VALUES (:guid, :name, :email, :lid, :action, :etype, :eid, :line, :note, :clid)
     """), {'guid': signer['employee_guid'], 'name': signer['name'], 'email': signer['login_email'],
+           'clid': signer.get('clocked_in_location_id'),
            'lid': str(location_id) if location_id else None, 'action': action,
            'etype': entity_type, 'eid': entity_id, 'line': line_id, 'note': note})

@@ -30,6 +30,7 @@ import ProductionPlanPage           from './features/commissary/pages/Production
 import CommissaryStockPage          from './features/commissary/pages/CommissaryStockPage.jsx'
 import StorageAreasPage             from './features/commissary/pages/StorageAreasPage.jsx'
 import OperatorsPage                from './features/operators/pages/OperatorsPage.jsx'
+import StoreSettingsPage            from './features/locations/pages/StoreSettingsPage.jsx'
 import ProductionTemplateListPage   from './features/commissary/pages/ProductionTemplateListPage.jsx'
 import ProductionTemplateDetailPage from './features/commissary/pages/ProductionTemplateDetailPage.jsx'
 import InventoryHomePage           from './features/inventory/pages/InventoryHomePage.jsx'
@@ -137,6 +138,7 @@ function App() {
               <Route path="recipes"                          element={<RecipeListPage />} />
               <Route path="recipes/:id"                      element={<RecipeDetailPage />} />
               <Route path="operators"                        element={<OperatorsPage />} />
+              <Route path="store-settings"                   element={<StoreSettingsPage />} />
               <Route path="vendor-items"                     element={<VendorItemsPage />} />
               <Route path="vendors"                          element={<VendorsPage />} />
               <Route path="categories"                       element={<CategoriesPage />} />

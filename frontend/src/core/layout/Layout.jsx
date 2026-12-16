@@ -145,8 +145,8 @@ export default function Layout() {
   }, [collapsed])
 
   return (
-    // Operator sign-in (name + PIN on a shared login) for commissary-side users
-    <OperatorProvider enabled={isCommUser}>
+    // Operator sign-in (name + PIN on a shared login): commissary and store logins
+    <OperatorProvider enabled={isCommUser || isStoreUser}>
     <div className={`app-shell ${collapsed ? 'sidebar-collapsed' : ''}`}>
 
       {/* ── Sidebar ── */}
@@ -186,10 +186,11 @@ export default function Layout() {
               <NavItem to="/units"               label="Units"           icon="⚖" collapsed={collapsed} />
             </NavGroup>
             <NavGroup id="setup" label="Setup" icon="⚙" collapsed={collapsed}
-              paths={['/par-levels', '/storage-areas', '/operators', '/recipes', '/mapping']}>
+              paths={['/par-levels', '/storage-areas', '/operators', '/store-settings', '/recipes', '/mapping']}>
               <NavItem to="/par-levels"           label="Par Levels"        icon="⌆" collapsed={collapsed} />
               <NavItem to="/storage-areas"        label="Storage Areas"     icon="⌂" collapsed={collapsed} />
               <NavItem to="/operators"            label="Employee PINs"     icon="☺" collapsed={collapsed} />
+              <NavItem to="/store-settings"       label="Store Settings"    icon="⏱" collapsed={collapsed} />
               <NavItem to="/recipes"              label="Recipes"           icon="☰" collapsed={collapsed} />
               <NavItem to="/mapping"              label="Toast Mapping"     icon="⇄" collapsed={collapsed} />
             </NavGroup>
