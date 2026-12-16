@@ -90,6 +90,11 @@ def get_commissary_dashboard():
                 WHERE po.is_commissary = TRUE AND po.status IN ('open', 'accepted', 'picking', 'picked')
                   AND {DUE} < :today
             """), {'today': today}).fetchone()
+            # Shipped before today and still not marked delivered (never received automatically)
+            undelivered = conn.execute(text(f"""
+                SELECT COUNT(*) FROM purchase_orders po
+                WHERE po.is_commissary = TRUE AND po.status = 'shipped' AND {DUE} < :today
+            """), {'today': today}).scalar()
             counts['shipped_today'] = conn.execute(text("""
                 SELECT COUNT(*) FROM purchase_orders
                 WHERE is_commissary = TRUE AND status IN ('shipped', 'delivered', 'fulfilled')
@@ -170,6 +175,7 @@ def get_commissary_dashboard():
             'accepted':  accepted,  'accepted_total':  accepted_total,
             'older':     {'count': older[0], 'latest_due': str(older[1])[:10] if older[1] else None,
                           'before': (today - timedelta(days=1)).isoformat()},
+            'undelivered': {'count': undelivered, 'before': (today - timedelta(days=1)).isoformat()},
             'tomorrow_orders': [dict(r) for r in tomorrow_rows],
             'own':       own,
         })

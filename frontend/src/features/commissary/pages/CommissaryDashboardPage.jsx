@@ -103,7 +103,7 @@ export default function CommissaryDashboardPage() {
   if (error) return <div className="page"><div className="alert alert-error">{error}</div></div>
   if (!data) return <div className="spinner">Loading…</div>
 
-  const { counts, picking, ready, to_accept, accepted, tomorrow_orders, own, older } = data
+  const { counts, picking, ready, to_accept, accepted, tomorrow_orders, own, older, undelivered } = data
   // Lists follow the dashboard's window: due today or tomorrow
   const due    = { date_field: 'delivery', date_from: data.today, date_to: data.tomorrow }
   const listOf = (status) => ordersUrl({ status, ...due })
@@ -253,6 +253,12 @@ export default function CommissaryDashboardPage() {
         <Link className="cd-older"
           to={ordersUrl({ status: 'open,accepted,picking,picked', date_field: 'delivery', date_to: older.before })}>
           {older.count} older order{older.count === 1 ? '' : 's'} not shipped yet (due before today) →
+        </Link>
+      )}
+      {undelivered?.count > 0 && (
+        <Link className="cd-older"
+          to={ordersUrl({ status: 'shipped', date_field: 'delivery', date_to: undelivered.before })}>
+          {undelivered.count} shipped order{undelivered.count === 1 ? '' : 's'} never marked delivered (due before today) →
         </Link>
       )}
     </div>

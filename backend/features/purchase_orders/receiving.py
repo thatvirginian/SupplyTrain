@@ -13,8 +13,9 @@
 #   At receive_by the order is received automatically (fulfilled, by 'auto').
 #   While 'shipped' (on its way) only the driver may change lines; store staff see
 #   them, and may still receive the whole order if the drop-off was never marked.
-#   A commissary order left 'shipped' is received automatically at the end of its
-#   delivery day.
+#   A commissary order nobody marked delivered is NEVER received automatically
+#   (user, Dec 16: it may not have been dropped off); it stays 'shipped' and shows
+#   as not delivered on the commissary dashboard and in usage's pending list.
 #
 # Outside vendors (not commissary)
 #   No drop-off step. From the delivery day on, the store may receive / change
@@ -59,8 +60,8 @@ def finalize_due_orders(conn, location_id=None):
     """
     Receive automatically every order whose time is up:
       delivered commissary orders past receive_by,
-      commissary orders still 'shipped' after their delivery day,
       outside-vendor orders (not fulfilled / cancelled) after their delivery day.
+    Commissary orders still 'shipped' are left alone (never marked delivered).
     Lines nobody marked count as received in full. Returns how many orders.
     Optional location_id limits it to one store.
     """
@@ -74,8 +75,6 @@ def finalize_due_orders(conn, location_id=None):
             FROM purchase_orders po
             WHERE (CAST(:loc AS text) IS NULL OR po.location_id = CAST(:loc AS text))
               AND (   (po.status = 'delivered' AND po.receive_by <= NOW())
-                   OR (po.is_commissary AND po.status = 'shipped'
-                       AND {DUE_DAY} < (NOW() AT TIME ZONE :tz)::date)
                    OR (NOT po.is_commissary AND po.status IN ('open', 'accepted', 'shipped')
                        AND {DUE_DAY} < (NOW() AT TIME ZONE :tz)::date))
             FOR UPDATE OF po SKIP LOCKED
