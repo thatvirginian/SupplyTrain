@@ -1291,7 +1291,8 @@ def deliver_order(po_id):
     """
     Commissary order dropped off at the store: shipped -> delivered.
     Signed by a commissary employee signed in by PIN on the store's device (an
-    admin's own login may do it too). received_at = now (the day usage counts it);
+    admin's own login may do it too). Every line that was sent must be checked
+    off first (PUT /purchase-order-items/<id>/drop, receiving_routes.py). received_at = now (the day usage counts it);
     receive_by = the store's cutoff today, or the end of the day. The driver's
     PIN session ends here, so nobody at the store works under the driver's name.
     """
@@ -1315,6 +1316,15 @@ def deliver_order(po_id):
                 return jsonify({'error': 'Only commissary staff can mark an order delivered. '
                                          'Sign in with your name under "Commissary staff".',
                                 'code': 'commissary_staff_required'}), 403
+
+            # The driver checks off every line that was sent first (an admin's own login may skip it)
+            unchecked = conn.execute(text("""
+                SELECT COUNT(*) FROM purchase_order_items
+                WHERE purchase_order_id = :id AND COALESCE(order_quantity, 0) > 0 AND dropped_at IS NULL
+            """), {'id': po_id}).scalar()
+            if unchecked and not admin_own_login:
+                return jsonify({'error': f'Check off every line first ({unchecked} left).',
+                                'code': 'lines_unchecked', 'unchecked': unchecked}), 400
 
             receive_by = receive_by_for(conn, po.location_id)
             conn.execute(text("""

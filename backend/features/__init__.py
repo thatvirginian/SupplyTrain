@@ -47,6 +47,7 @@ def register_features(app):
     from features.purchase_orders.purchase_order_routes import bp as purchase_order_routes_bp
     from features.purchase_orders.unscheduled_order_routes import bp as unscheduled_order_routes_bp
     from features.purchase_orders.order_pick_routes import bp as order_pick_routes_bp
+    from features.purchase_orders.receiving_routes import bp as receiving_routes_bp
     from features.transfers.transfer_routes import bp as transfer_routes_bp
     from features.usage.usage_routes import bp as usage_routes_bp
     from features.commissary.commissary_template_routes import bp as commissary_template_routes_bp
@@ -79,6 +80,7 @@ def register_features(app):
     app.register_blueprint(purchase_order_routes_bp)
     app.register_blueprint(unscheduled_order_routes_bp)
     app.register_blueprint(order_pick_routes_bp)
+    app.register_blueprint(receiving_routes_bp)
     app.register_blueprint(transfer_routes_bp)
     app.register_blueprint(usage_routes_bp)
     app.register_blueprint(commissary_template_routes_bp)

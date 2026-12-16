@@ -28,7 +28,7 @@ export default function PurchaseOrderDetailPage() {
   const { id }   = useParams()
   const navigate = useNavigate()
   const { isAdmin, isManager, isComm, isCommGM, isCommUser, isStore, isGM } = useAuth()
-  const { shared: operatorShared, openSignIn, refresh: refreshOperator, operator } = useOperator()
+  const { shared: operatorShared, openSignIn } = useOperator()
 
   const [order,   setOrder]   = useState(null)
   const [loading, setLoading] = useState(true)
@@ -45,9 +45,6 @@ export default function PurchaseOrderDetailPage() {
 
   // Receive mode (delivered / shipped / outside order on its delivery day)
   const [receiveNotes,   setReceiveNotes]   = useState({})  // item.id → note
-  const [delivering,     setDelivering]     = useState(false)
-  const [fulfillNote,    setFulfillNote]    = useState('')
-  const [fulfilling,     setFulfilling]     = useState(false)
   // Message from the last action (refused edit, fulfill warning)
   const [actionMsg,      setActionMsg]      = useState(null)   // { kind: 'error' | 'warning', text }
 
@@ -203,52 +200,6 @@ export default function PurchaseOrderDetailPage() {
     }
   }
 
-  // ── Delivered (commissary driver, on the store's device) ───────────────────
-  const handleDeliver = async () => {
-    setActionMsg(null)
-    // The driver picks their own name (under "Commissary staff") and enters their PIN
-    if (operatorShared) {
-      try { await openSignIn() } catch { return }
-    }
-    if (!confirm('Mark this order as delivered (dropped off at the store)?')) return
-    setDelivering(true)
-    try {
-      await axios.post(`/api/purchase-orders/${id}/deliver`)
-      fetchOrder()
-    } catch (e) {
-      setActionMsg({ kind: 'error', text: apiError(e, 'Could not mark it delivered.') })
-    } finally {
-      setDelivering(false)
-      refreshOperator?.()                 // the driver is signed out after the drop-off
-    }
-  }
-
-  // ── Receive the whole order ────────────────────────────────────────────────
-  const handleFulfill = async () => {
-    const changed = (order.items || []).filter(i => i.received_status === 'returned' || i.received_quantity != null).length
-    const msg = changed
-      ? `Receive this order? ${changed} item${changed === 1 ? '' : 's'} changed; everything else counts as received in full. This cannot be undone.`
-      : 'Receive this order? Everything counts as received in full. This cannot be undone.'
-    if (!confirm(msg)) return
-    setFulfilling(true)
-    setActionMsg(null)
-    try {
-      const res = await axios.post(`/api/purchase-orders/${id}/fulfill`, { notes: fulfillNote || null })
-      const missing = res.data?.missing_base || []
-      if (missing.length) {
-        setActionMsg({ kind: 'warning', text:
-          `Received. ${missing.length} item${missing.length === 1 ? ' has' : 's have'} no base quantity ` +
-          `(the unit has no conversion), so usage can't count ${missing.length === 1 ? 'it' : 'them'} yet: ${missing.join(', ')}. ` +
-          'Add the conversion on the product, then an admin re-saves the quantity.' })
-      }
-      fetchOrder()
-    } catch (e) {
-      await receiveError(e, 'Could not receive the order.')
-    } finally {
-      setFulfilling(false)
-    }
-  }
-
   // ── Regular PO item save (non-commissary) ──────────────────────────────────
   const handleSaveItem = async (itemId) => {
     try {
@@ -381,11 +332,10 @@ export default function PurchaseOrderDetailPage() {
   // received amounts: commissary orders shipped / delivered, outside orders on their day.
   const receiveMode = isShipped || isDelivered || (!order.is_commissary && order.receivable)
   const canReceive  = !!order.receivable && (isAdmin || isStoreSide)
-  const canFulfill  = canReceive
-  // On its way (commissary, shipped): only the driver changes lines; store staff see them
-  const driverOnly   = order.is_commissary && isShipped
-  const canEditLines = canReceive && (!driverOnly || isAdmin || !!operator?.from_commissary)
-  const canDeliver  = order.is_commissary && isShipped && (isAdmin || isStoreSide)
+  // Lines are checked off / changed on the drop-off & receiving screen (/orders/:id/receive);
+  // here they are shown only
+  const canEditLines = false
+  const canOpenReceiving = receiveMode && (isAdmin || isStoreSide)
   const fmtTime = (d) => d ? new Date(d).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : ''
   const fmtWhen = (d) => {
     if (!d) return ''
@@ -609,17 +559,9 @@ export default function PurchaseOrderDetailPage() {
               {order.is_commissary && operatorShared ? 'Ship (enter PIN)' : 'Mark Shipped'}
             </button>
           )}
-          {canDeliver && (
-            <button className={`btn ${isAdmin && !isStoreSide ? 'btn-secondary' : 'btn-primary'}`} disabled={delivering}
-              title="Commissary staff: mark it dropped off at this store"
-              onClick={handleDeliver}>
-              {delivering ? 'Saving...' : (operatorShared ? 'Delivered (driver PIN)' : 'Mark Delivered')}
-            </button>
-          )}
-          {canFulfill && (
-            <button className={`btn ${isShipped && order.is_commissary ? 'btn-secondary' : 'btn-primary'}`} disabled={fulfilling}
-              onClick={handleFulfill}>
-              {fulfilling ? 'Receiving...' : 'Receive Order'}
+          {canOpenReceiving && (
+            <button className="btn btn-primary" onClick={() => navigate(`/orders/${id}/receive`)}>
+              {isShipped && order.is_commissary ? 'Drop-off & receiving →' : 'Receive →'}
             </button>
           )}
           {!isOpen && isAdmin && (
@@ -645,8 +587,8 @@ export default function PurchaseOrderDetailPage() {
       {(isShipped || isDelivered || (order.receivable && !order.is_commissary) || (isFulfilled && order.auto_received)) && (
         <div className={`receive-banner no-print ${isDelivered || order.receivable ? 'is-active' : ''}`}>
           {isShipped && order.is_commissary && (
-            <span><strong>On its way.</strong> When it's dropped off, the driver taps <em>Delivered</em> here and enters their PIN.
-              {' '}You can change lines once it's delivered{canReceive ? ' (if the drop-off was missed, you can still receive the whole order)' : ''}.</span>
+            <span><strong>On its way.</strong> At drop-off the driver opens <em>Drop-off &amp; receiving</em>, checks off each line and taps Delivered.
+              {' '}You can change lines once it's delivered.</span>
           )}
           {isDelivered && (
             <span><strong>Delivered</strong>{order.delivered_by ? ` by ${order.delivered_by}` : ''} at {fmtTime(order.delivered_at)}.
@@ -747,12 +689,6 @@ export default function PurchaseOrderDetailPage() {
             </div>
           )}
 
-          {canFulfill && (
-            <input className="input" style={{ flex: 1, minWidth: '160px', maxWidth: '260px', padding: '0.2rem 0.5rem', fontSize: '0.75rem' }}
-              placeholder="Receiving note..."
-              value={fulfillNote}
-              onChange={e => setFulfillNote(e.target.value)} />
-          )}
 
         </div>
       </div>
