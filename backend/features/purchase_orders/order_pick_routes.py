@@ -84,6 +84,29 @@ ASKED = "(COALESCE(i.original_quantity, i.order_quantity, 0) > 0 OR COALESCE(i.o
 PICK_STATUSES      = ('accepted', 'picking', 'picked')
 
 
+def template_sort_join(alias):
+    """
+    LEFT JOIN giving `tpl.tpl_sort`: the line's place in the store's commissary
+    template (comm_order_templates for the order's location + vendor), so lines
+    are listed in the template's order (Dec 16). Read live: reordering the
+    template reorders open orders too. Lines not on the template: tpl_sort NULL
+    (order them after, by name). `alias` = the purchase_order_items alias.
+    """
+    return f"""
+        LEFT JOIN LATERAL (
+            SELECT ts.sort_order * 100000 + ti.sort_order AS tpl_sort
+            FROM purchase_orders tpo
+            JOIN comm_order_templates t           ON t.location_id = tpo.location_id
+                                                 AND t.vendor_id = tpo.vendor_id
+            JOIN comm_order_template_sections ts  ON ts.template_id = t.id
+            JOIN comm_order_template_items ti     ON ti.section_id = ts.id
+                                                 AND ti.product_id = {alias}.product_id
+            WHERE tpo.id = {alias}.purchase_order_id
+            ORDER BY ts.sort_order, ti.sort_order
+            LIMIT 1
+        ) tpl ON TRUE"""
+
+
 class PickError(Exception):
     def __init__(self, message, status=400, **extra):
         super().__init__(message)
@@ -348,8 +371,9 @@ def get_pick_view(po_id):
                        i.order_unit_id, u.name AS order_unit
                 FROM purchase_order_items i
                 LEFT JOIN units u ON u.id = i.order_unit_id
+                """ + template_sort_join('i') + """
                 WHERE i.purchase_order_id = :id
-                ORDER BY i.product_name
+                ORDER BY tpl.tpl_sort NULLS LAST, i.product_name
             """), {'id': po_id}).mappings().all()
             items = [dict(i) for i in items]
 

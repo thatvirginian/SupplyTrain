@@ -17,6 +17,16 @@
 //     from Main when the site has none). Main is never stopped.
 //   • Lines the store asked NONE of are hidden ("3 lines with nothing asked ·
 //     Show"), can't be marked and don't count; Complete doesn't wait on them.
+//   • Layout (Dec 16 redesign): sections in a rail on the left, the chosen
+//     section's lines on the right, Save & release / Complete in a bar pinned to
+//     the bottom. Lines come in the commissary template's order (server).
+//   • Rapid picks: a line turns green the moment Picked is tapped and saves in
+//     the background (reverted with a note if the save fails). Picked lines STAY
+//     IN PLACE, so nothing moves under the finger; they gather into "Done" when
+//     the section is opened again, on Refresh or on "Tidy up". − / + only change
+//     the number on screen; nothing is sent until Picked.
+//   • The freezer stop is checked here first from the stock estimate, so the
+//     split is offered before marking; the server still has the final say.
 // Nothing polls: the screen loads on open, after each action, and on Refresh.
 // Who is acting = the person signed in by PIN on this device (top bar).
 // =============================================================================
@@ -44,30 +54,33 @@ const timeOf   = (ts) => ts ? new Date(ts).toLocaleTimeString([], { hour: 'numer
 export default function PickOrderPage() {
   const { id }   = useParams()
   const navigate = useNavigate()
-  const { shared, openSignIn } = useOperator()
+  const { shared, openSignIn, operator: me } = useOperator()
 
   const [data,     setData]     = useState(null)
   const [error,    setError]    = useState(null)      // load error
   const [msg,      setMsg]      = useState(null)      // {kind, text}
   const [busy,     setBusy]     = useState(null)      // what is being sent
-  const [open,     setOpen]     = useState({})        // section id -> expanded
   const [drafts,   setDrafts]   = useState({})        // item id -> typed amount
   const [savingIt, setSavingIt] = useState({})        // item id -> true
   const [splitFor, setSplitFor] = useState(null)      // item id whose areas are open
   const [splitQty, setSplitQty] = useState({})        // area id -> typed amount
   const [confirmBox, ask]       = useConfirm()        // in-page "are you sure" (iPad-safe)
   const [showZero, setShowZero] = useState({})        // section id -> show the lines asked 0
+  const [selected, setSelected] = useState(null)      // section shown on the right
+  const [settled,  setSettled]  = useState(new Set()) // picked line ids gathered into Done
 
   const load = useCallback(async () => {
     try {
       const res = await axios.get(`/api/purchase-orders/${id}/pick`)
       setData(res.data)
       setError(null)
-      // keep my own section open
-      setOpen(prev => {
-        const next = { ...prev }
-        for (const s of res.data.sections) if (s.state === 'mine' && next[s.id] === undefined) next[s.id] = true
-        return next
+      // Lines already picked gather into Done (only on load: never mid-run)
+      setSettled(new Set(res.data.items.filter(i => i.picked_at).map(i => i.id)))
+      setSelected(prev => {
+        if (prev && res.data.sections.some(s => s.id === prev)) return prev
+        const mine = res.data.sections.find(s => s.state === 'mine')
+        const todo = res.data.sections.find(s => s.state !== 'complete')
+        return (mine || todo || res.data.sections[0] || {}).id ?? null
       })
     } catch (e) {
       setError(apiError(e, 'Could not load the order.'))
@@ -94,7 +107,7 @@ export default function PickOrderPage() {
 
   const sectionUrl = (s, what) => `/api/purchase-orders/${id}/sections/${s.id}/${what}`
   const claim    = (s) => act(`claim-${s.id}`, () => axios.post(sectionUrl(s, 'claim')))
-                          .then(ok => ok && setOpen(o => ({ ...o, [s.id]: true })))
+                          .then(ok => ok && setSelected(s.id))
   const save     = (s) => act(`release-${s.id}`, () => axios.post(sectionUrl(s, 'release')),
                           `${s.name} saved and released. Anyone can pick up the rest.`)
   const release  = async (s) => {
@@ -103,7 +116,8 @@ export default function PickOrderPage() {
   }
   const complete = (s) => act(`complete-${s.id}`, () => axios.post(sectionUrl(s, 'complete')),
                           `${s.name} complete.`)
-                          .then(ok => ok && setOpen(o => ({ ...o, [s.id]: false })))   // fold it away
+                          .then(ok => ok && setSelected(null))     // on to the next section
+
   const reopen   = async (s) => {
     if (!(await ask(`Reopen ${s.name}? It will need to be completed again.`, { confirmLabel: 'Reopen' }))) return
     act(`reopen-${s.id}`, () => axios.post(sectionUrl(s, 'reopen')), `${s.name} reopened.`)
@@ -121,38 +135,75 @@ export default function PickOrderPage() {
 
   // Mark one line: amount picked (null clears)
   // splits: [{storage_area_id, quantity}] = where it came from (the amount is their total)
+  // The line changes on screen at once; the save runs behind it. A failed save
+  // puts the line back as it was, with a note.
   const mark = async (item, value, splits = null) => {
+    if (savingIt[item.id]) return                       // a second tap while saving
     const v = splits ? splits.reduce((t, x) => t + (parseFloat(x.quantity) || 0), 0)
                      : (value === '' || value === null ? null : parseFloat(value))
     if (v !== null && (isNaN(v) || v < 0)) return
+    // Freezer stop, checked here first so the split is offered before marking
+    if (v !== null && !splits) {
+      const short = localShort(item, v)
+      if (short) {
+        if (await askShort(item, short)) return mark(item, null, short.suggestion)
+        return
+      }
+    }
+    const before = item
     setSavingIt(p => ({ ...p, [item.id]: true })); setMsg(null)
+    setDrafts(p => { const n = { ...p }; delete n[item.id]; return n })
+    if (splits) setSplitFor(null)
+    const patch = (fields) => setData(d => ({ ...d, items: d.items.map(i => i.id !== item.id ? i : { ...i, ...fields }) }))
+    patch(v === null
+      ? { picked_at: null, picked_by: null, is_short: false, order_quantity: asked(item) }
+      : { picked_at: new Date().toISOString(), picked_by: me?.name || 'you', order_quantity: v,
+          is_short: v < asked(item), picks: splits ? splits.map(x => ({ ...x, area_name: areaNameOf(x.storage_area_id) })) : item.picks })
     try {
       const res = await axios.put(`/api/purchase-order-items/${item.id}/pick`,
         splits ? { splits } : { picked_quantity: v })
-      setData(d => ({ ...d, items: d.items.map(i => i.id !== item.id ? i : {
-        ...i,
+      patch({
         order_quantity:    res.data.order_quantity,
-        original_quantity: i.original_quantity ?? (v !== null && v !== num(i.order_quantity) ? i.order_quantity : i.original_quantity),
+        original_quantity: before.original_quantity ?? (v !== null && v !== num(before.order_quantity) ? before.order_quantity : before.original_quantity),
         is_short:          res.data.is_short,
         picked_by:         res.data.picked_by,
-        picked_at:         v === null ? null : new Date().toISOString(),
         picks:             res.data.picks || [],
-      }) }))
-      setDrafts(p => { const n = { ...p }; delete n[item.id]; return n })
-      if (splits) setSplitFor(null)
+      })
     } catch (e) {
+      patch(before)                                      // put it back
       const d = e?.response?.data
       if (d?.code === 'area_short') {
-        // A site doesn't have that much: offer the split the server suggests
+        // Server knows better (someone else just took from that area)
         setSavingIt(p => { const n = { ...p }; delete n[item.id]; return n })
         if (await askShort(item, d)) return mark(item, null, d.suggestion)
         return
       }
-      setMsg({ kind: 'error', text: `${item.product_name}: ${apiError(e, 'not saved')}` })
+      setMsg({ kind: 'error', text: `${item.product_name}: ${apiError(e, 'not saved')}. It is unmarked again.` })
       if (e?.response?.status === 409) load()
     } finally {
       setSavingIt(p => { const n = { ...p }; delete n[item.id]; return n })
     }
+  }
+
+  const areaNameOf = (aid) => (data?.areas || []).find(a => a.id === aid)?.name || '?'
+
+  // Same rule as the server (order_pick_routes._check_site_stock), from the
+  // estimate on screen: more from a SITE than it has -> the split to offer.
+  // Main never; a site not counted or without a conversion: nothing to check.
+  const localShort = (item, v) => {
+    const areas = data?.areas || []
+    const main  = areas.find(a => a.kind === 'main')
+    const site  = areas.find(a => a.id === item.default_area_id && a.kind !== 'main')
+    if (!main || !site || !(v > 0)) return null
+    const e = item.stock?.[site.id]
+    if (!e || !e.counted || e.quantity == null) return null
+    const avail = Math.max(0, Math.floor(num(e.quantity) * 100 + 1e-6) / 100)
+    if (v <= avail + 1e-6) return null
+    const suggestion = []
+    if (avail > 0) suggestion.push({ storage_area_id: site.id, quantity: avail })
+    suggestion.push({ storage_area_id: main.id, quantity: +(v - avail).toFixed(4) })
+    return { short: [{ storage_area_id: site.id, area_name: site.name, wanted: v, available: avail }],
+             main_area_id: main.id, main_area_name: main.name, suggestion }
   }
 
   // "CM-VN-FZR-1 only has 1 bag. Pick 1 from there and 1 from Main?"
@@ -176,6 +227,7 @@ export default function PickOrderPage() {
     })
   }
 
+
   if (error) return (
     <div className="page"><div className="alert alert-error">{error}</div>
       <button className="btn btn-secondary" onClick={() => navigate(`/orders/${id}`)}>← Back to order</button></div>
@@ -195,35 +247,49 @@ export default function PickOrderPage() {
   const markedAll  = realItems.filter(i => i.picked_at).length
   const canPick    = ['accepted', 'picking'].includes(order.status)
   const isPicked   = order.status === 'picked'
+  const cur        = shownSecs.find(s => s.id === selected)
+                  || shownSecs.find(s => s.state === 'mine')
+                  || shownSecs.find(s => s.state !== 'complete')
+                  || shownSecs[0]
+  const mine       = cur?.state === 'mine'
+  const editable   = mine && order.status === 'picking'
 
-  const stateChip = (s) => {
-    if (s.state === 'complete') return <span className="pick-chip pick-chip-done">Complete · {s.completed_by} {timeOf(s.completed_at)}</span>
-    if (s.state === 'mine')     return <span className="pick-chip pick-chip-mine">Yours</span>
-    if (s.state === 'held')     return <span className="pick-chip pick-chip-held">{s.claimed_by} has it · since {timeOf(s.claimed_at)}</span>
-    return <span className="pick-chip">Free</span>
+  // Open a section: what is picked so far gathers into Done
+  const choose = (s) => {
+    setSelected(s.id); setSplitFor(null)
+    setSettled(new Set(items.filter(i => i.picked_at).map(i => i.id)))
+  }
+  const tidy = () => setSettled(new Set(items.filter(i => i.picked_at).map(i => i.id)))
+
+  const railSub = (s) => {
+    if (s.state === 'complete') return { text: `Done · ${s.completed_by || ''}`, cls: 'is-done' }
+    if (s.state === 'mine')     return { text: 'You', cls: 'is-mine' }
+    if (s.state === 'held')     return { text: `${s.claimed_by} has it`, cls: 'is-held' }
+    return { text: 'Free', cls: '' }
   }
 
-  const areaName = (aid) => areas.find(x => x.id === aid)?.name || '?'
   // Where a line comes from: what was picked (per area), else its default area
   const fromText = (item) => {
     if (!areas.length) return null
     if (item.picked_at && item.picks?.length)
       return item.picks.length === 1
-        ? `from ${item.picks[0].area_name}`
-        : 'from ' + item.picks.map(p => `${fmt(p.quantity)} ${p.area_name}`).join(' + ')
-    return `from ${areaName(item.default_area_id)}`
+        ? item.picks[0].area_name
+        : item.picks.map(p => `${fmt(p.quantity)} ${p.area_name}`).join(' + ')
+    return areaNameOf(item.default_area_id)
   }
   // Estimated on hand in an area (last count + made − picked since; this order's
-  // own picks not taken off), in the line's unit. Shown only, nothing is stopped.
+  // own picks not taken off), in the line's unit.
   const stockOf = (item, aid) => {
     const e = item.stock?.[aid]
     if (!e) return null
     if (!e.counted) return { text: 'not counted', cls: 'pick-stock-none' }
     if (e.quantity == null) return { text: 'stock ? (no unit conversion)', cls: 'pick-stock-none' }
     const q = num(e.quantity)
+    const low = q < 0 || q < num(asked(item))
     return {
-      text: q < 0 ? `est. ${fmt(q)} (below zero)` : `~${fmt(q)} on hand`,
-      cls:  q < 0 || q < num(asked(item)) ? 'pick-stock-low' : 'pick-stock-ok',
+      text: q < 0 ? `est. ${fmt(q)} (below zero)` : low ? `only ~${fmt(q)} on hand` : `~${fmt(q)} on hand`,
+      cls:  low ? 'pick-stock-low' : 'pick-stock-ok',
+      low,
       title: `Estimated: count of ${e.count_date} + made − picked since`,
     }
   }
@@ -254,90 +320,114 @@ export default function PickOrderPage() {
         ))}
         <div className="pick-split-foot">
           <span className="pick-muted">Total {fmt(total)} of {fmt(asked(item))} asked</span>
-          <button type="button" className="btn btn-ghost btn-sm" onClick={() => setSplitFor(null)}>Cancel</button>
-          <button type="button" className="btn btn-primary btn-sm" disabled={savingIt[item.id]}
+          <button type="button" className="btn btn-secondary pick-btn" onClick={() => setSplitFor(null)}>Cancel</button>
+          <button type="button" className="btn btn-primary pick-btn" disabled={savingIt[item.id]}
             onClick={() => mark(item, null, areas
               .filter(ar => parseFloat(splitQty[ar.id]) > 0)
               .map(ar => ({ storage_area_id: ar.id, quantity: parseFloat(splitQty[ar.id]) })))}>
-            Save
+            Picked
           </button>
         </div>
       </div>
     )
   }
 
-  const renderLine = (item, editable) => {
-    const a       = asked(item)
-    const marked  = !!item.picked_at
-    const draft   = drafts[item.id]
-    const value   = draft !== undefined ? draft : (marked ? fmt(item.order_quantity) : '')
-    const from    = fromText(item)
+  // − / + change the number on screen only
+  const step = (item, by) => setDrafts(p => {
+    const now = num(p[item.id] ?? asked(item)) || 0
+    return { ...p, [item.id]: fmt(Math.max(0, now + by)) }
+  })
+
+  const unitOf = (item) => item.order_unit || ''
+
+  // A line to pick, or a picked line (slim, green, in place until tidied)
+  const renderLine = (item) => {
+    const a      = asked(item)
+    const marked = !!item.picked_at
+    const saving = !!savingIt[item.id]
+    const from   = fromText(item)
+    if (marked) return (
+      <div key={item.id} className={`pick-row is-marked ${item.is_short ? 'is-short' : ''} ${settled.has(item.id) ? '' : 'is-fresh'}`}>
+        <span className="pick-check" aria-hidden="true">✓</span>
+        <span className="pick-row-name">{item.product_name}</span>
+        <span className="pick-row-qty">
+          {fmt(item.order_quantity)} {unitOf(item)}
+          {item.is_short && <span className="pick-short"> · short {fmt(a - num(item.order_quantity))}</span>}
+          {from && <span className="pick-row-from"> · {from}</span>}
+        </span>
+        <span className="pick-row-by">{saving ? <span className="pick-saving">saving…</span> : <>{item.picked_by} · {timeOf(item.picked_at)}</>}</span>
+        {editable && <button type="button" className="pick-undo" disabled={saving}
+          aria-label={`Undo ${item.product_name}`} onClick={() => mark(item, null)}>Undo</button>}
+      </div>
+    )
+    const st    = stockOf(item, item.default_area_id)
+    const draft = drafts[item.id]
     return (
-      <div key={item.id} className={`pick-line ${marked ? 'is-marked' : ''} ${item.is_short ? 'is-short' : ''}`}>
-        <div className="pick-line-name">
-          <span className="pick-line-product">{item.product_name}</span>
-          <span className="pick-line-meta">
-            {storeAsked(item) > 0 ? <>Asked {fmt(a)} {item.order_unit || ''}</>
-              : <>Store asked none · {fmt(a)} {item.order_unit || ''} on the order</>}
-            {marked && <> · {item.is_short ? `short ${fmt(a - num(item.order_quantity))}` : 'picked'} by {item.picked_by}</>}
-            {savingIt[item.id] && ' · saving…'}
-          </span>
-          {from && (
-            <span className="pick-line-from">
-              {from}
-              {!marked && splitFor !== item.id && stockTag(item, item.default_area_id)}
-              {editable && splitFor !== item.id && (
-                <button type="button" className="pick-link" onClick={() => openSplit(item)}
-                  aria-label={`Change where ${item.product_name} comes from`}>Change</button>
-              )}
-            </span>
-          )}
-        </div>
-        {editable && splitFor === item.id ? renderSplit(item) : null}
-        {editable && splitFor === item.id ? null : editable ? (
-          <div className="pick-line-controls">
-            <NumericInput className="input pick-qty" placeholder={fmt(a)} value={value}
-              aria-label={`Amount picked of ${item.product_name}`}
-              onChange={e => setDrafts(p => ({ ...p, [item.id]: e.target.value }))}
-              onBlur={e => { if (draft !== undefined && e.target.value !== (marked ? fmt(item.order_quantity) : '')) mark(item, e.target.value) }}
-              onKeyDown={e => e.key === 'Enter' && e.target.blur()} />
-            <span className="pick-unit">{item.order_unit || ''}</span>
-            <button type="button" className={`btn btn-sm ${marked && !item.is_short ? 'btn-primary' : 'btn-secondary'} pick-all`}
-              title="Picked all of it" aria-label={`Picked all of ${item.product_name}`}
-              disabled={savingIt[item.id]} onClick={() => mark(item, a)}>✓ All</button>
-            {marked && (
-              <button type="button" className="btn btn-ghost btn-sm" title="Clear the mark"
-                aria-label={`Clear the mark on ${item.product_name}`}
-                disabled={savingIt[item.id]} onClick={() => mark(item, null)}>✕</button>
+      <div key={item.id} className={`pick-row is-open ${st?.low ? 'is-low' : ''}`}>
+        <div className="pick-row-main">
+          <span className="pick-row-title">{item.product_name}</span>
+          <span className="pick-row-meta">
+            {storeAsked(item) <= 0 && <span className="pick-note">Store asked none · on the order</span>}
+            {from && <span className="pick-area">{from}</span>}
+            {st && <span className={`pick-stock ${st.cls}`} title={st.title}>{st.text}</span>}
+            {editable && areas.length > 0 && splitFor !== item.id && (
+              <button type="button" className="pick-link" onClick={() => openSplit(item)}
+                aria-label={`Change where ${item.product_name} comes from`}>Change</button>
             )}
+          </span>
+        </div>
+        {editable && splitFor === item.id ? renderSplit(item) : <>
+          <div className="pick-asked">
+            <span className="pick-asked-label">Asked</span>
+            <span className="pick-asked-qty">{fmt(a)} <small>{unitOf(item)}</small></span>
           </div>
-        ) : (
-          <div className="pick-line-readonly">
-            {marked ? <>{fmt(item.order_quantity)} {item.order_unit || ''}</> : <span className="pick-muted">not marked</span>}
-          </div>
-        )}
+          {editable ? <>
+            <div className="pick-stepper">
+              <button type="button" aria-label={`One less ${item.product_name}`} onClick={() => step(item, -1)}>−</button>
+              <NumericInput className="pick-stepper-input" value={draft ?? fmt(a)}
+                aria-label={`Amount picked of ${item.product_name}`}
+                onChange={e => setDrafts(p => ({ ...p, [item.id]: e.target.value }))}
+                onKeyDown={e => e.key === 'Enter' && mark(item, draft ?? a)} />
+              <button type="button" aria-label={`One more ${item.product_name}`} onClick={() => step(item, 1)}>+</button>
+            </div>
+            <button type="button" className="pick-go" disabled={saving}
+              aria-label={`Picked ${draft ?? fmt(a)} ${unitOf(item)} of ${item.product_name}`}
+              onClick={() => mark(item, draft ?? a)}>
+              <span aria-hidden="true">✓</span> Picked
+            </button>
+          </> : <span className="pick-muted pick-notyet">not picked yet</span>}
+        </>}
       </div>
     )
   }
 
+  const lines   = cur ? itemsOf(cur) : []
+  const zeros   = cur ? zerosOf(cur) : []
+  const working = lines.filter(i => !(i.picked_at && settled.has(i.id)))   // picked ones stay in place
+  const done    = lines.filter(i => i.picked_at && settled.has(i.id))
+  const left    = lines.filter(i => !i.picked_at).length
+  const unsettledPicked = lines.some(i => i.picked_at && !settled.has(i.id))
+
   return (
     <div className="page pick-page">
       {confirmBox}
-      <div className="page-header">
-        <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
-          <button className="btn btn-ghost" onClick={() => navigate(`/orders/${id}`)}>← Order</button>
-          <div>
-            <h1 className="page-title">Pick: {order.location_name}</h1>
-            <p className="page-subtitle">
-              {order.vendor_name} · {order.order_type === 'unscheduled' ? 'Needed by' : 'ETA'} {order.expected_date ? formatDate(order.expected_date) : '—'}
-              {order.order_type === 'unscheduled' && <> · Unscheduled ({orderReasonLabel(order.reason)})</>}
-            </p>
+      <div className="pick-top">
+        <button className="btn btn-ghost pick-back" onClick={() => navigate(`/orders/${id}`)}>← Order</button>
+        <div className="pick-title">
+          <h1>{order.location_name}</h1>
+          <span>
+            {order.order_type === 'unscheduled' ? 'Needed by' : 'Due'} {order.expected_date ? formatDate(order.expected_date) : '—'} · {order.vendor_name}
+            {order.order_type === 'unscheduled' && <> · Unscheduled ({orderReasonLabel(order.reason)})</>}
+          </span>
+        </div>
+        <div className="pick-progress">
+          <span><b>{doneCount} of {shownSecs.length}</b> sections · <b>{markedAll} of {realItems.length}</b> lines</span>
+          <div className="pick-bar" role="img" aria-label={`${markedAll} of ${realItems.length} lines picked`}>
+            <div className="pick-bar-fill" style={{ width: `${realItems.length ? (markedAll / realItems.length) * 100 : 0}%` }} />
           </div>
         </div>
-        <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', flexWrap: 'wrap' }}>
-          <span className={`badge ${orderStatusBadge(order.status)}`}>{orderStatusLabel(order.status)}</span>
-          <button className="btn btn-secondary" disabled={!!busy} onClick={load}>↻ Refresh</button>
-        </div>
+        <span className={`badge ${orderStatusBadge(order.status)}`}>{orderStatusLabel(order.status)}</span>
+        <button className="btn btn-secondary pick-btn" disabled={!!busy} onClick={load}>↻ Refresh</button>
       </div>
 
       {msg && (
@@ -346,98 +436,98 @@ export default function PickOrderPage() {
           <button className="btn btn-ghost btn-sm" aria-label="Dismiss" onClick={() => setMsg(null)}>✕</button>
         </div>
       )}
-
-      <div className="card pick-progress">
-        <div className="pick-progress-text">
-          <b>{doneCount} of {shownSecs.length}</b> sections complete · <b>{markedAll} of {realItems.length}</b> lines marked
+      {isPicked && (
+        <div className="pick-ready">
+          <span>Every section is complete. Ready to go out.</span>
+          <button className="btn btn-primary pick-btn" disabled={!!busy} onClick={ship}>
+            {busy === 'ship' ? 'Shipping…' : 'Ship (enter PIN)'}
+          </button>
         </div>
-        <div className="pick-bar" role="img" aria-label={`${doneCount} of ${shownSecs.length} sections complete`}>
-          <div className="pick-bar-fill" style={{ width: `${shownSecs.length ? (doneCount / shownSecs.length) * 100 : 0}%` }} />
-        </div>
-        {order.status === 'accepted' && <p className="pick-hint">Claim a section to start picking.</p>}
-        {canPick && <p className="pick-hint">A section nobody has touched for {claim_idle_minutes} minutes is free again; its marks stay.</p>}
-        {isPicked && (
-          <div className="pick-ready">
-            <span>Every section is complete. Ready to go out.</span>
-            <button className="btn btn-primary" disabled={!!busy} onClick={ship}>
-              {busy === 'ship' ? 'Shipping…' : 'Ship (enter PIN)'}
-            </button>
-          </div>
-        )}
-        {!canPick && !isPicked && <p className="pick-hint">This order is {orderStatusLabel(order.status).toLowerCase()}; there is nothing to pick.</p>}
-      </div>
+      )}
+      {!canPick && !isPicked && <p className="pick-hint">This order is {orderStatusLabel(order.status).toLowerCase()}; there is nothing to pick.</p>}
 
-      <div className="pick-sections">
-        {shownSecs.map(s => {
-          const lines    = itemsOf(s)
-          const zeros    = zerosOf(s)
-          const expanded = !!open[s.id]
-          const mine     = s.state === 'mine'
-          return (
-            <div key={s.id} className={`card pick-section state-${s.state} ${expanded ? 'is-open' : ''}`}>
-              <div className="pick-section-head">
-                <button type="button" className="pick-section-toggle" aria-expanded={expanded}
-                  onClick={() => setOpen(o => ({ ...o, [s.id]: !expanded }))}>
-                  <span className="pick-caret" aria-hidden="true">{expanded ? '▾' : '▸'}</span>
-                  <span className="pick-section-name">{s.name}</span>
-                  <span className="pick-section-count">
-                    {lines.filter(i => i.picked_at).length}/{lines.length} marked
-                    {lines.some(i => i.is_short) ? ` · ${lines.filter(i => i.is_short).length} short` : ''}
-                  </span>
+      <div className="pick-body">
+        <nav className="pick-rail" aria-label="Sections">
+          <span className="pick-rail-label">Sections</span>
+          {shownSecs.map(s => {
+            const ls = itemsOf(s), sub = railSub(s)
+            return (
+              <button key={s.id} type="button" aria-current={cur?.id === s.id ? 'true' : undefined}
+                className={`pick-rail-item ${cur?.id === s.id ? 'is-current' : ''} state-${s.state}`}
+                onClick={() => choose(s)}>
+                <span className="pick-rail-text">
+                  <span className="pick-rail-name">{s.name}</span>
+                  <span className={`pick-rail-sub ${sub.cls}`}>{sub.text}</span>
+                </span>
+                <span className="pick-rail-count">{ls.filter(i => i.picked_at).length}/{ls.length}</span>
+              </button>
+            )
+          })}
+          {canPick && <p className="pick-hint">A section nobody touches for {claim_idle_minutes} minutes is free again; its marks stay.</p>}
+        </nav>
+
+        {cur && (
+          <section className="pick-main" aria-label={cur.name}>
+            <div className="pick-main-head">
+              <h2>{cur.name}</h2>
+              {mine && <span className="pick-chip pick-chip-mine">You're picking</span>}
+              {cur.state === 'held' && <span className="pick-chip pick-chip-held">{cur.claimed_by} has it · since {timeOf(cur.claimed_at)}</span>}
+              {cur.state === 'complete' && <span className="pick-chip pick-chip-done">Complete · {cur.completed_by} {timeOf(cur.completed_at)}</span>}
+              <span className="pick-main-left"><b>{left}</b> left of {lines.length}</span>
+              {canPick && cur.state === 'free' && (
+                <button className="btn btn-primary pick-btn" disabled={!!busy} onClick={() => claim(cur)}>
+                  {busy === `claim-${cur.id}` ? 'Claiming…' : 'Claim this section'}
                 </button>
-                <div className="pick-section-actions">
-                  {mine && expanded && lines.some(i => !i.picked_at) && (
-                    <span className="pick-foot-hint">{lines.filter(i => !i.picked_at).length} left to mark</span>
-                  )}
-                  {mine ? <>
-                    <button className="btn btn-secondary btn-sm pick-head-btn" disabled={!!busy} onClick={() => save(s)}>
-                      {busy === `release-${s.id}` ? 'Saving…' : 'Save & release'}
-                    </button>
-                    <button className="btn btn-primary btn-sm pick-head-btn" disabled={!!busy || lines.some(i => !i.picked_at)}
-                      title={lines.some(i => !i.picked_at) ? 'Mark every line first' : undefined}
-                      onClick={() => complete(s)}>
-                      {busy === `complete-${s.id}` ? 'Completing…' : 'Complete'}
-                    </button>
-                  </> : stateChip(s)}
-                  {canPick && s.state === 'free' && (
-                    <button className="btn btn-primary btn-sm" disabled={!!busy} onClick={() => claim(s)}>
-                      {busy === `claim-${s.id}` ? 'Claiming…' : 'Claim'}
-                    </button>
-                  )}
-                  {can_manage && s.state === 'held' && (
-                    <button className="btn btn-secondary btn-sm" disabled={!!busy} onClick={() => release(s)}>Release</button>
-                  )}
-                  {can_manage && s.state === 'complete' && ['picking', 'picked'].includes(order.status) && (
-                    <button className="btn btn-secondary btn-sm" disabled={!!busy} onClick={() => reopen(s)}>Reopen</button>
-                  )}
-                </div>
-              </div>
-
-              {expanded && (
-                <div className="pick-lines">
-                  {lines.map(i => renderLine(i, mine && order.status === 'picking'))}
-                  {zeros.length > 0 && (
-                    <div className="pick-zero-toggle">
-                      <span>{zeros.length} line{zeros.length === 1 ? '' : 's'} with nothing asked</span>
-                      <button type="button" className="pick-link"
-                        onClick={() => setShowZero(z => ({ ...z, [s.id]: !z[s.id] }))}>
-                        {showZero[s.id] ? 'Hide' : 'Show'}
-                      </button>
-                    </div>
-                  )}
-                  {showZero[s.id] && zeros.map(i => (
-                    <div key={i.id} className="pick-line is-zero">
-                      <div className="pick-line-name">
-                        <span className="pick-line-product">{i.product_name}</span>
-                        <span className="pick-line-meta">Store asked for none · not picked</span>
-                      </div>
-                    </div>
-                  ))}
-                </div>
+              )}
+              {can_manage && cur.state === 'held' && (
+                <button className="btn btn-secondary pick-btn" disabled={!!busy} onClick={() => release(cur)}>Release</button>
+              )}
+              {can_manage && cur.state === 'complete' && ['picking', 'picked'].includes(order.status) && (
+                <button className="btn btn-secondary pick-btn" disabled={!!busy} onClick={() => reopen(cur)}>Reopen</button>
               )}
             </div>
-          )
-        })}
+
+            <div className="pick-list">
+              {working.map(renderLine)}
+              {(done.length > 0 || unsettledPicked) && (
+                <div className="pick-done-head">
+                  <span>Done · {lines.filter(i => i.picked_at).length}</span>
+                  <span className="pick-done-rule" />
+                  {unsettledPicked && <button type="button" className="pick-link" onClick={tidy}>Tidy up</button>}
+                </div>
+              )}
+              {done.map(renderLine)}
+              {showZero[cur.id] && zeros.map(i => (
+                <div key={i.id} className="pick-row is-zero">
+                  <span className="pick-row-name">{i.product_name}</span>
+                  <span className="pick-row-by">Store asked for none · not picked</span>
+                </div>
+              ))}
+            </div>
+
+            <div className="pick-foot">
+              {zeros.length > 0 ? (
+                <span className="pick-foot-note">
+                  {zeros.length} line{zeros.length === 1 ? '' : 's'} the store asked none of ·{' '}
+                  <button type="button" className="pick-link"
+                    onClick={() => setShowZero(z => ({ ...z, [cur.id]: !z[cur.id] }))}>
+                    {showZero[cur.id] ? 'Hide' : 'Show'}
+                  </button>
+                </span>
+              ) : <span />}
+              {mine && <>
+                <button className="btn btn-secondary pick-btn" disabled={!!busy} onClick={() => save(cur)}>
+                  {busy === `release-${cur.id}` ? 'Saving…' : 'Save & release'}
+                </button>
+                <button className="btn btn-primary pick-btn" disabled={!!busy || left > 0 || lines.some(i => savingIt[i.id])}
+                  title={left > 0 ? 'Mark every line first' : undefined}
+                  onClick={() => complete(cur)}>
+                  {busy === `complete-${cur.id}` ? 'Completing…' : left > 0 ? `Complete · ${left} left` : 'Complete'}
+                </button>
+              </>}
+            </div>
+          </section>
+        )}
       </div>
     </div>
   )

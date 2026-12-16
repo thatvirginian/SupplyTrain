@@ -39,6 +39,7 @@ from core.units import load_base_units, load_conversion_map, base_factor
 from core.operators import signer_for, record_signoff, OperatorRequired, operator_required_response
 from features.purchase_orders.order_pick_routes import (
     ensure_sections, clear_picking, release_all_claims, set_order_pick_status,
+    template_sort_join,
 )
 
 logger = logging.getLogger(__name__)
@@ -323,8 +324,9 @@ def purchase_order_pdf(po_id):
                 ORDER BY uc2.product_id NULLS LAST
                 LIMIT 1
             ) uc ON TRUE
+            """ + template_sort_join('poi') + """
             WHERE poi.purchase_order_id = :id
-            ORDER BY cs.sort_order NULLS LAST, cs.name NULLS LAST, poi.product_name
+            ORDER BY cs.sort_order NULLS LAST, cs.name NULLS LAST, tpl.tpl_sort NULLS LAST, poi.product_name
         """), {
             'id':                  po_id,
             'sheet_submission_id': po['sheet_submission_id'],
@@ -621,8 +623,9 @@ def get_purchase_order(po_id):
             FROM purchase_order_items poi
             LEFT JOIN units u             ON poi.order_unit_id   = u.id
             LEFT JOIN comm_order_sections cs ON poi.comm_section_id = cs.id
+            """ + template_sort_join('poi') + """
             WHERE poi.purchase_order_id = :id
-            ORDER BY cs.sort_order NULLS LAST, cs.name NULLS LAST, poi.product_name
+            ORDER BY cs.sort_order NULLS LAST, cs.name NULLS LAST, tpl.tpl_sort NULLS LAST, poi.product_name
         """), {'id': po_id}).mappings().all()
 
         sections = conn.execute(text("""
