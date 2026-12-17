@@ -20,9 +20,10 @@ import './ReceiveOrderPage.css'
 //     checks off every line: ✓ Dropped = all of it, − / + first for less (with a
 //     why). Delivered unlocks when every sent line is checked; the driver is
 //     signed out after.
-//   • STORE, order on its way: lines read-only; "Start drop-off (driver)" opens
-//     the sign-in box; "Receive whole order" if the driver left without
-//     tapping Delivered.
+//   • STORE, order on its way: lines read-only; "Receive whole order" if the
+//     driver left without tapping Delivered. The driver gets here from the order
+//     page's "Start drop-off (driver)" (one way in: PIN first, then this screen).
+//     Back on the order page if the driver is signed out midway (session ends).
 //   • STORE, delivered (or an outside vendor's order on its day): everything
 //     counts as received; change only what's wrong (Change → − / +, why, None,
 //     Save) until the cutoff; Receive order ends it early.
@@ -154,16 +155,6 @@ export default function ReceiveOrderPage() {
   }
 
   // ── Order actions ──────────────────────────────────────────────────────────
-  const startDropoff = async () => {
-    setMsg(null)
-    try {
-      const who = await openSignIn()
-      if (!who?.from_commissary) {
-        setMsg({ kind: 'error', text: 'Drop-off is for the commissary driver: sign in with your name under "Commissary staff".' })
-      }
-    } catch { /* closed */ }
-  }
-
   const delivered = async () => {
     if (!(await ask('Mark this order delivered? You will be signed out after.', { title: 'Delivered', confirmLabel: 'Delivered' }))) return
     setActing(true); setMsg(null)
@@ -318,10 +309,9 @@ export default function ReceiveOrderPage() {
       {shipped && !driverMode && (
         <div className="rcv-banner is-info">
           <div className="rcv-banner-text">
-            <strong>Shipped {timeOf(data.shipped_at)}{data.shipped_by ? ` by ${data.shipped_by}` : ''}</strong>
-            <span>The driver checks off each line here at drop-off. You can change lines once it's delivered.</span>
+            <strong>On its way · shipped {timeOf(data.shipped_at)}{data.shipped_by ? ` by ${data.shipped_by}` : ''}</strong>
+            <span>The driver starts the drop-off from the order page and checks off each line. You can change lines once it's delivered.</span>
           </div>
-          <button className="rcv-big is-blue" onClick={startDropoff}>Start drop-off (driver)</button>
         </div>
       )}
       {storeMode && (

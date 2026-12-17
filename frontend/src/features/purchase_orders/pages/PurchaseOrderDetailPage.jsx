@@ -336,6 +336,21 @@ export default function PurchaseOrderDetailPage() {
   // here they are shown only
   const canEditLines = false
   const canOpenReceiving = receiveMode && (isAdmin || isStoreSide)
+  const onTheWay = isShipped && order.is_commissary
+  // One way into the drop-off: the driver signs in here (PIN, "Commissary staff"),
+  // then lands on the check-off screen. An admin's own login goes straight there.
+  const startDropoff = async () => {
+    setActionMsg(null)
+    if (operatorShared) {
+      let who
+      try { who = await openSignIn() } catch { return }
+      if (!who?.from_commissary) {
+        setActionMsg({ kind: 'error', text: 'Drop-off is for the commissary driver: sign in with your name under "Commissary staff".' })
+        return
+      }
+    }
+    navigate(`/orders/${id}/receive`)
+  }
   const fmtTime = (d) => d ? new Date(d).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : ''
   const fmtWhen = (d) => {
     if (!d) return ''
@@ -559,10 +574,11 @@ export default function PurchaseOrderDetailPage() {
               {order.is_commissary && operatorShared ? 'Ship (enter PIN)' : 'Mark Shipped'}
             </button>
           )}
-          {canOpenReceiving && (
-            <button className="btn btn-primary" onClick={() => navigate(`/orders/${id}/receive`)}>
-              {isShipped && order.is_commissary ? 'Drop-off & receiving →' : 'Receive →'}
-            </button>
+          {canOpenReceiving && onTheWay && (
+            <button className="btn btn-primary" onClick={startDropoff}>Start drop-off (driver)</button>
+          )}
+          {canOpenReceiving && !onTheWay && (
+            <button className="btn btn-primary" onClick={() => navigate(`/orders/${id}/receive`)}>Receive →</button>
           )}
           {!isOpen && isAdmin && (
             <button className="btn btn-secondary" disabled={saving}
@@ -587,7 +603,7 @@ export default function PurchaseOrderDetailPage() {
       {(isShipped || isDelivered || (order.receivable && !order.is_commissary) || (isFulfilled && order.auto_received)) && (
         <div className={`receive-banner no-print ${isDelivered || order.receivable ? 'is-active' : ''}`}>
           {isShipped && order.is_commissary && (
-            <span><strong>On its way.</strong> At drop-off the driver opens <em>Drop-off &amp; receiving</em>, checks off each line and taps Delivered.
+            <span><strong>On its way.</strong> At drop-off the driver taps <em>Start drop-off</em>, checks off each line and taps Delivered.
               {' '}You can change lines once it's delivered.</span>
           )}
           {isDelivered && (
