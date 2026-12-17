@@ -18,6 +18,9 @@
 #   DELETE  /api/sheet-templates/<int:template_id>/locations/<location_id>  unassign_template_location
 #   PUT     /api/sheet-templates/<int:template_id>/locations/<location_id>  set_template_location_days
 #           weekly on checked days {days}, or every 14 / 28 days {repeat_every, start_date}
+#   PUT     /api/sheet-templates/<int:template_id>/additional/<location_id> set_template_additional
+#           {on}: the store may pick this template as an additional order list on
+#           Unscheduled Order (sheet_template_additional_locations; separate from count days)
 #   POST    /api/sheet-sections                                             create_sheet_section
 #   PUT     /api/sheet-sections/<int:section_id>                            update_sheet_section
 #   DELETE  /api/sheet-sections/<int:section_id>                            delete_sheet_section
@@ -290,6 +293,11 @@ def get_sheet_template(template_id):
             ORDER BY l.location_name
         """), {'id': template_id}).mappings().all()
 
+        # Stores that may pick this template on Unscheduled Order (separate from count days)
+        additional = [r.location_id for r in conn.execute(text("""
+            SELECT location_id FROM sheet_template_additional_locations WHERE template_id = :id
+        """), {'id': template_id}).fetchall()]
+
         # Count units per section item
         count_units = conn.execute(text("""
             SELECT
@@ -318,6 +326,7 @@ def get_sheet_template(template_id):
     result = dict(template)
     result['sections']  = [dict(s) for s in sections]
     result['locations'] = [_location_out(l) for l in locations]
+    result['additional_locations'] = additional
 
     # Merge count units into section items
     for section in result['sections']:
@@ -784,6 +793,37 @@ def set_template_location_days(template_id, location_id):
                                       'start_date': start}) | {'assigned': bool(days)})
     except Exception as e:
         logger.error(f'set_template_location_days: {e}')
+        return jsonify({'error': str(e)}), 500
+
+
+@bp.route('/sheet-templates/<int:template_id>/additional/<location_id>', methods=['PUT'])
+@admin_required
+def set_template_additional(template_id, location_id):
+    """
+    {"on": true|false}: the store may (or may no longer) pick this template as an
+    additional order list on Unscheduled Order. Independent of its count days: a
+    template can be counted on days, be an additional list only, or both.
+    """
+    on = bool((request.get_json(force=True) or {}).get('on'))
+    try:
+        with get_engine().begin() as conn:
+            if not conn.execute(text("SELECT 1 FROM sheet_templates WHERE id = :id"), {'id': template_id}).fetchone():
+                return jsonify({'error': 'Template not found'}), 404
+            if on:
+                if not conn.execute(text("SELECT 1 FROM locations WHERE store_guid::text = :l"),
+                                    {'l': location_id}).fetchone():
+                    return jsonify({'error': 'Unknown location'}), 400
+                conn.execute(text("""
+                    INSERT INTO sheet_template_additional_locations (template_id, location_id, created_by)
+                    VALUES (:t, :l, :by) ON CONFLICT DO NOTHING
+                """), {'t': template_id, 'l': location_id, 'by': g.user.get('email')})
+            else:
+                conn.execute(text("""
+                    DELETE FROM sheet_template_additional_locations WHERE template_id = :t AND location_id = :l
+                """), {'t': template_id, 'l': location_id})
+        return jsonify({'location_id': location_id, 'on': on})
+    except Exception as e:
+        logger.error(f'set_template_additional: {e}')
         return jsonify({'error': str(e)}), 500
 
 

@@ -422,6 +422,27 @@ export default function OrderTemplateDetailPage() {
     saveSchedule(loc, { repeat_every: Number(repeat), start_date: value })
   }
 
+  // Additional order list: the store may pick this template on Unscheduled Order.
+  // Separate from the count days above. Saves on every click.
+  const handleAdditional = async (loc, on) => {
+    const setOn = (value) => setTemplate(prev => {
+      const others = (prev.additional_locations || []).filter(x => x !== loc.store_guid)
+      return { ...prev, additional_locations: value ? [...others, loc.store_guid] : others }
+    })
+    setOn(on)
+    setSavingDays(prev => new Set(prev).add(loc.store_guid))
+    setDaysError(null)
+    try {
+      await axios.put(`/api/sheet-templates/${id}/additional/${loc.store_guid}`, { on })
+    } catch (e) {
+      console.error('Failed to save Additional', e)
+      setOn(!on)
+      setDaysError(`Couldn't save ${loc.location_name}: ${e.response?.data?.error || 'try again'}`)
+    } finally {
+      setSavingDays(prev => { const next = new Set(prev); next.delete(loc.store_guid); return next })
+    }
+  }
+
   const toggleCollapse = (sectionId) => {
     setCollapsedSections(prev => {
       const next = new Set(prev)
@@ -759,6 +780,8 @@ export default function OrderTemplateDetailPage() {
               <p className="loc-days-hint">
                 Weekly: check the days each store counts this sheet. Every 14 or 28 days: pick the first
                 count date; the sheet then shows on that date and every 14 / 28 days after it.
+                {' '}<strong className="loc-add-word">Additional:</strong> the store can pick this sheet as a list on
+                Unscheduled Order. A store can have count days, Additional, or both.
               </p>
               {daysError && <div className="alert alert-error loc-days-error">{daysError}</div>}
               <div className="loc-days-scroll">
@@ -768,13 +791,15 @@ export default function OrderTemplateDetailPage() {
                     <th className="loc-days-name">Store</th>
                     <th className="loc-days-repeat">Repeats</th>
                     {DAY_LABELS.map(d => <th key={d.day} title={d.full}>{d.short}</th>)}
+                    <th className="loc-add" title="Available as a list on Unscheduled Order">Additional</th>
                   </tr>
                 </thead>
                 <tbody>
                   {locations.map(loc => {
                     const sched    = scheduleByLocation[loc.store_guid]
                     const days     = sched?.days || []
-                    const assigned = !!sched
+                    const additional = (template.additional_locations || []).includes(loc.store_guid)
+                    const assigned = !!sched || additional
                     const saving   = savingDays.has(loc.store_guid)
                     const repeat   = draftRepeat[loc.store_guid] || (sched?.repeat_every ? String(sched.repeat_every) : 'weekly')
                     return (
@@ -821,6 +846,15 @@ export default function OrderTemplateDetailPage() {
                             )}
                           </td>
                         )}
+                        <td className="loc-add">
+                          <input
+                            type="checkbox"
+                            aria-label={`${loc.location_name} additional order list`}
+                            checked={additional}
+                            disabled={saving}
+                            onChange={() => handleAdditional(loc, !additional)}
+                          />
+                        </td>
                       </tr>
                     )
                   })}

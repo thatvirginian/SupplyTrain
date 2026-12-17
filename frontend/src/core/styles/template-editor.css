@@ -134,8 +134,8 @@
 
 /* ── Locations by count day (order templates) ─────────────────────────────── */
 /* Locations panel: a wider side column; the table scrolls sideways if it still doesn't fit */
-.detail-grid.detail-grid-locations { grid-template-columns: minmax(0, 1fr) 450px; }
-@media (max-width: 1100px) {
+.detail-grid.detail-grid-locations { grid-template-columns: minmax(0, 1fr) 560px; }
+@media (max-width: 1200px) {
   .detail-grid.detail-grid-locations { grid-template-columns: 1fr; }
 }
 .loc-days-scroll { overflow-x: auto; }
@@ -222,6 +222,12 @@
   cursor: pointer;
   margin: 0;
 }
+
+/* Additional (unscheduled order list) column */
+.loc-days-table .loc-add { background: #f5f3ff; padding-left: 0.5rem; padding-right: 0.5rem; }
+.loc-days-table th.loc-add { color: #5b21b6; }
+.loc-days-table td.loc-add input[type="checkbox"] { accent-color: #7c3aed; }
+.loc-add-word { color: #5b21b6; }
 
 /* ── Inline add button ────────────────────────────────────────────────────── */
 .inline-add-row {

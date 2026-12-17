@@ -571,6 +571,12 @@ export default function PurchaseOrderDetailPage() {
           </button>
           <button className="btn btn-secondary print-btn" onClick={() => window.print()}>Print</button>
 
+          {/* The store can change or cancel an unscheduled order until it is accepted */}
+          {order.order_type === 'unscheduled' && isOpen && (isAdmin || isStoreSide) && (
+            <button className="btn btn-secondary" title="Change amounts or cancel, until it is accepted"
+              onClick={() => navigate(`/orders/${id}/change`)}>Change / cancel</button>
+          )}
+
           {/* Status transitions */}
           {canAccept && (
             <button className="btn btn-primary" disabled={saving}

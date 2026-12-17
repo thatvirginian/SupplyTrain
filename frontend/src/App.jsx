@@ -157,7 +157,8 @@ function App() {
             {isStoreUser && <>
               <Route path="count-sheets"                     element={<OrderSheetHomePage />} />
               <Route path="count-sheet/:submissionId"        element={<OrderSheetPage />} />
-              <Route path="orders/new"                       element={<UnscheduledOrderNewPage />} />
+              <Route path="orders/new"                       element={<UnscheduledOrderNewPage key="new" />} />
+              <Route path="orders/:id/change"                element={<UnscheduledOrderNewPage key="change" />} />
             </>}
 
             {/* Orders — store side and commissary side */}
