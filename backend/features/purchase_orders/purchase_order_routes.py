@@ -113,6 +113,12 @@ def list_purchase_orders():
     - a login with both (the commissary's own login also has a store role, so it
       can order for itself): every commissary order, plus its own location's orders
       (?location_id then narrows within those)
+    ?scope=incoming   only commissary orders (the store orders the commissary fills)
+    ?scope=ours       only the login's own location's orders (e.g. the commissary's PFG orders)
+    ?q=               search: store, order (sheet) name, reference, reason, or #number
+    Returns status_counts: per status for the same filters without the status one
+    (the status chips), and for each order its order name (sheet_name) and, while
+    picking, sections_done / sections_total.
     """
     finalize_now()
     roles        = g.user.get('roles', [])
@@ -131,17 +137,28 @@ def list_purchase_orders():
     date_field   = request.args.get('date_field', 'order')
     date_from    = request.args.get('date_from') or None
     date_to      = request.args.get('date_to') or None
+    scope        = request.args.get('scope')
+    q            = (request.args.get('q') or '').strip()
     page         = request.args.get('page', 1, type=int)
     per_page     = request.args.get('per_page', 20, type=int)
     offset       = (page - 1) * per_page
 
     own_location = None
     with get_engine().connect() as conn:
-        if not is_admin and (is_gm or is_store):
+        if not is_admin and (is_gm or is_store or scope == 'ours'):
             own_location = _get_user_location(conn)
 
     filters = []
     params  = {'limit': per_page, 'offset': offset}
+
+    if scope == 'incoming':
+        filters.append('po.is_commissary = TRUE')
+    elif scope == 'ours':
+        if not own_location and not is_admin:
+            return jsonify({'error': 'This login is not linked to a location'}), 400
+        if own_location:
+            filters.append('po.location_id = :scope_location')
+            params['scope_location'] = own_location
 
     if is_comm_user and not is_admin:
         # Commissary users see commissary orders; with a store role too, also
@@ -160,10 +177,20 @@ def list_purchase_orders():
     if vendor_id:
         filters.append('po.vendor_id = :vendor_id')
         params['vendor_id'] = vendor_id
+    status_filter = None
     if status:
         # one status, or several: ?status=open,accepted,picking,picked
-        filters.append('po.status = ANY(:statuses)')
+        # (kept apart: the status chips' counts leave it out)
+        status_filter = 'po.status = ANY(:statuses)'
         params['statuses'] = [x for x in status.split(',') if x]
+    if q:
+        # store, order (sheet) name, reference, reason; "#1482" or "1482" also matches the number
+        qn = q.lstrip('#')
+        filters.append('(l.location_name ILIKE :q OR st.name ILIKE :q OR po.reference ILIKE :q '
+                       'OR po.reason ILIKE :q' + (' OR po.id = :qid' if qn.isdigit() else '') + ')')
+        params['q'] = f'%{q}%'
+        if qn.isdigit():
+            params['qid'] = int(qn)
     if is_comm == 'true':
         filters.append('po.is_commissary = TRUE')
     elif is_comm == 'false':
@@ -190,12 +217,23 @@ def list_purchase_orders():
     order_by = ('po.expected_date DESC NULLS LAST, po.order_date DESC, po.created_at DESC'
                 if date_field == 'delivery' else 'po.order_date DESC, po.created_at DESC')
 
-    where = ('WHERE ' + ' AND '.join(filters)) if filters else ''
+    joins = """
+            JOIN vendors v    ON po.vendor_id      = v.id
+            LEFT JOIN locations l  ON l.store_guid::text = po.location_id
+            LEFT JOIN sheet_submissions ssub ON ssub.id = po.sheet_submission_id
+            LEFT JOIN sheet_templates st     ON st.id = ssub.template_id
+    """
+    base_where = ('WHERE ' + ' AND '.join(filters)) if filters else ''
+    where = ('WHERE ' + ' AND '.join(filters + [status_filter])) if status_filter else base_where
 
     with get_engine().connect() as conn:
         total = conn.execute(text(f"""
-            SELECT COUNT(*) FROM purchase_orders po {where}
+            SELECT COUNT(*) FROM purchase_orders po {joins} {where}
         """), params).scalar()
+        status_counts = {r.status: r.n for r in conn.execute(text(f"""
+            SELECT po.status, COUNT(*) AS n FROM purchase_orders po {joins} {base_where}
+            GROUP BY po.status
+        """), params).fetchall()}
 
         rows = conn.execute(text(f"""
             SELECT
@@ -208,12 +246,13 @@ def list_purchase_orders():
                 v.name AS vendor_name,
                 l.location_name,
                 st.name AS sheet_name,          -- the count sheet the order came from (its "name")
-                COUNT(poi.id) AS line_item_count
+                COUNT(poi.id) AS line_item_count,
+                (SELECT COUNT(*) FROM comm_order_sections cs WHERE cs.purchase_order_id = po.id)
+                    AS sections_total,
+                (SELECT COUNT(*) FROM comm_order_sections cs
+                  WHERE cs.purchase_order_id = po.id AND cs.completed_at IS NOT NULL) AS sections_done
             FROM purchase_orders po
-            JOIN vendors v    ON po.vendor_id      = v.id
-            LEFT JOIN locations l  ON l.store_guid::text = po.location_id
-            LEFT JOIN sheet_submissions ssub ON ssub.id = po.sheet_submission_id
-            LEFT JOIN sheet_templates st     ON st.id = ssub.template_id
+            {joins}
             LEFT JOIN purchase_order_items poi ON poi.purchase_order_id = po.id
             {where}
             GROUP BY po.id, v.id, v.name, l.location_name, st.name
@@ -227,6 +266,7 @@ def list_purchase_orders():
         'per_page': per_page,
         'pages':   max(1, (total + per_page - 1) // per_page),
         'orders':  [dict(r) for r in rows],
+        'status_counts': status_counts,
     })
 
 

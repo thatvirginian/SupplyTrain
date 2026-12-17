@@ -23,7 +23,7 @@ import '../../../core/styles/shared-ui.css'
 import './CommissaryDashboardPage.css'
 
 const apiError = (e, fallback) => e?.response?.data?.error || fallback
-const ordersUrl = (params) => `/orders/history?${new URLSearchParams({ is_commissary: 'true', ...params })}`
+const ordersUrl = (params) => `/orders/incoming?${new URLSearchParams({ dates: 'all', ...params })}`
 const shortDay  = (d) => d ? new Date(`${String(d).slice(0, 10)}T12:00:00`).toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' }) : '—'
 
 const TILES = [
@@ -236,7 +236,7 @@ export default function CommissaryDashboardPage() {
               </div>
             ))}
             {own.orders_total > own.orders.length && (
-              <Link className="cd-more" to="/orders/history?is_commissary=false">+{own.orders_total - own.orders.length} more →</Link>
+              <Link className="cd-more" to="/orders/ours?dates=all">+{own.orders_total - own.orders.length} more →</Link>
             )}
             {own.transfers.map(t => (
               <div key={`t${t.id}`} className="cd-row">

@@ -546,7 +546,8 @@ export default function PurchaseOrderDetailPage() {
       {/* Header */}
       <div className="page-header no-print">
         <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
-          <button className="btn btn-ghost" onClick={() => navigate('/orders/history')}>← Back</button>
+          <button className="btn btn-ghost"
+            onClick={() => (window.history.state?.idx > 0 ? navigate(-1) : navigate('/orders/history'))}>← Back</button>
           <div>
             <h1 className="page-title">{order.vendor_name}</h1>
             <p className="page-subtitle">{order.location_name} · {formatDate(order.order_date)}</p>

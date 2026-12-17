@@ -242,7 +242,7 @@ export default function ProductionPlanPage() {
                       <button type="button" className="plan-store-link"
                         onClick={() => s.order_ids.length === 1
                           ? navigate(`/orders/${s.order_ids[0]}`)
-                          : navigate('/orders/history')}>
+                          : navigate('/orders/incoming')}>
                         {s.abbreviation || s.location_name}
                       </button>
                     </th>
