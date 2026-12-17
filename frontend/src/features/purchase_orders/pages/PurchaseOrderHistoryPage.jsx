@@ -20,9 +20,19 @@ export default function PurchaseOrderHistoryPage() {
   const { isStoreUser, isCommUser, isAdmin } = useAuth()
   // For the commissary this is "Incoming Orders" (the store orders it fills)
   const title = isCommUser && !isAdmin ? 'Incoming Orders' : 'Order History'
+  // The commissary fills these orders: its column is the order's name (the count
+  // sheet it came from, or an unscheduled order's reason / reference), not the vendor
+  const showOrderName = isCommUser && !isAdmin
+  const orderName = (o) => o.sheet_name
+    || (o.order_type === 'unscheduled' ? [orderReasonLabel(o.reason), o.reference].filter(Boolean).join(' · ') : '')
+    || 'Order'
   // Filters live in the address (?status=picking ...), so a link (e.g. from the
   // commissary dashboard) can open the list already filtered, and a refresh keeps them
   const [sp, setSp] = useSearchParams()
+  // Opened with no filters in the address: today's deliveries (by delivery date).
+  // "Clear dates" is kept in the address as dates=all, so a refresh keeps it.
+  const fresh = sp.toString() === ''
+  const allDates = sp.get('dates') === 'all'
 
   const [orders,    setOrders]    = useState([])
   const [locations, setLocations] = useState([])
@@ -36,9 +46,9 @@ export default function PurchaseOrderHistoryPage() {
   const [status,      setStatus]      = useState(() => sp.get('status') || '')
   const [isComm,      setIsComm]      = useState(() => sp.get('is_commissary') || '')
   const [orderType,   setOrderType]   = useState(() => sp.get('order_type') || '')
-  const [dateField,   setDateField]   = useState(() => sp.get('date_field') === 'delivery' ? 'delivery' : 'order')   // filter + sort
-  const [dateFrom,    setDateFrom]    = useState(() => sp.get('date_from') || '')
-  const [dateTo,      setDateTo]      = useState(() => sp.get('date_to') || '')
+  const [dateField,   setDateField]   = useState(() => fresh || sp.get('date_field') === 'delivery' ? 'delivery' : 'order')   // filter + sort
+  const [dateFrom,    setDateFrom]    = useState(() => fresh ? localDate(0) : (allDates ? '' : sp.get('date_from') || ''))
+  const [dateTo,      setDateTo]      = useState(() => fresh ? localDate(0) : (allDates ? '' : sp.get('date_to') || ''))
   const [page,        setPage]        = useState(1)
   const PER_PAGE = 20
 
@@ -86,6 +96,7 @@ export default function PurchaseOrderHistoryPage() {
     put('is_commissary', isComm); put('order_type', orderType)
     if (dateField === 'delivery') next.set('date_field', 'delivery')
     put('date_from', dateFrom); put('date_to', dateTo)
+    if (!dateFrom && !dateTo) next.set('dates', 'all')
     if (next.toString() !== sp.toString()) setSp(next, { replace: true })
   }, [locationId, vendorId, status, isComm, orderType, dateField, dateFrom, dateTo])   // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { setPage(1) }, [locationId, vendorId, status, isComm, orderType, dateField, dateFrom, dateTo])
@@ -188,7 +199,7 @@ export default function PurchaseOrderHistoryPage() {
                   <th className={!byDelivery ? 'po-sorted' : ''}>Ordered</th>
                   <th className={byDelivery ? 'po-sorted' : ''}>Delivery</th>
                   <th>Location</th>
-                  <th>Vendor</th>
+                  <th>{showOrderName ? 'Order' : 'Vendor'}</th>
                   <th>Type</th>
                   <th>Items</th>
                   <th>Status</th>
@@ -210,7 +221,14 @@ export default function PurchaseOrderHistoryPage() {
                       {o.expected_date ? formatDateShort(o.expected_date) : '—'}
                     </td>
                     <td style={{ color: 'var(--text-secondary)' }}>{o.location_name}</td>
-                    <td style={{ fontWeight: 500 }}>{o.vendor_name}</td>
+                    {showOrderName ? (
+                      <td>
+                        <span style={{ fontWeight: 500 }}>{orderName(o)}</span>
+                        <span style={{ marginLeft: '0.4rem', fontSize: '0.75rem', color: 'var(--text-muted)' }}>#{o.id}</span>
+                      </td>
+                    ) : (
+                      <td style={{ fontWeight: 500 }}>{o.vendor_name}</td>
+                    )}
                     <td>
                       <span className={`badge ${o.is_commissary ? 'badge-warning' : 'badge-info'}`}>
                         {o.is_commissary ? 'Commissary' : 'Purchase'}

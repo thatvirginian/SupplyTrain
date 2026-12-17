@@ -376,6 +376,20 @@ export default function PurchaseOrderDetailPage() {
     const hasError   = itemSaveError[item.id]
     const isEditingQ = editingItem === item.id
 
+    if (onTheWay) {
+      // ── On its way: what's on the truck, nothing to change here ─────────────
+      return (
+        <div key={item.id} className="order-row" style={{ gridTemplateColumns: '1fr 90px 90px' }}>
+          <div className="order-cell order-cell-name">
+            <span className="order-product-name">{item.product_name}</span>
+            {item.is_short && <span className="order-short-badge" title="The commissary sent less than asked">short</span>}
+          </div>
+          <div className="order-cell order-cell-qty" style={{ textAlign: 'right', fontWeight: 600 }}>{item.order_quantity}</div>
+          <div className="order-cell order-cell-unit">{item.order_unit || '—'}</div>
+        </div>
+      )
+    }
+
     if (receiveMode) {
       // ── Receive mode: every line is received in full unless changed ────────
       const sent     = Number(item.order_quantity)
@@ -574,9 +588,6 @@ export default function PurchaseOrderDetailPage() {
               {order.is_commissary && operatorShared ? 'Ship (enter PIN)' : 'Mark Shipped'}
             </button>
           )}
-          {canOpenReceiving && onTheWay && (
-            <button className="btn btn-primary" onClick={startDropoff}>Start drop-off (driver)</button>
-          )}
           {canOpenReceiving && !onTheWay && (
             <button className="btn btn-primary" onClick={() => navigate(`/orders/${id}/receive`)}>Receive →</button>
           )}
@@ -599,13 +610,40 @@ export default function PurchaseOrderDetailPage() {
         </div>
       )}
 
-      {/* Receiving status */}
-      {(isShipped || isDelivered || (order.receivable && !order.is_commissary) || (isFulfilled && order.auto_received)) && (
-        <div className={`receive-banner no-print ${isDelivered || order.receivable ? 'is-active' : ''}`}>
-          {isShipped && order.is_commissary && (
-            <span><strong>On its way.</strong> At drop-off the driver taps <em>Start drop-off</em>, checks off each line and taps Delivered.
-              {' '}You can change lines once it's delivered.</span>
+      {/* On its way: one clear card with the one way into the drop-off */}
+      {onTheWay && (
+        <div className="ship-card no-print">
+          <svg className="ship-card-icon" width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+            strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M3 7h11v9H3z" /><path d="M14 10h4l3 3v3h-7z" /><circle cx="7" cy="17.5" r="1.6" /><circle cx="17" cy="17.5" r="1.6" />
+          </svg>
+          <div className="ship-card-body">
+            <h2 className="ship-card-title">On its way to {order.location_name}</h2>
+            <p className="ship-card-sub">
+              Shipped {order.shipped_at ? new Date(order.shipped_at).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' }) : ''}
+              {order.shipped_by ? ` by ${order.shipped_by.split('@')[0]}` : ''}
+              {' · '}{order.items?.filter(i => Number(i.order_quantity) > 0).length || 0} lines on the truck
+            </p>
+            <ol className="ship-card-steps">
+              <li>Driver taps <b>Start drop-off</b> and signs in with their PIN</li>
+              <li>Checks off each line (less with − / +)</li>
+              <li>Taps <b>Delivered</b>; then the store checks it and receives it</li>
+            </ol>
+          </div>
+          {canOpenReceiving && (
+            <div className="ship-card-actions">
+              <button className="ship-card-go" onClick={startDropoff}>Start drop-off (driver)</button>
+              <button className="ship-card-link" onClick={() => navigate(`/orders/${id}/receive`)}>
+                Driver already left without tapping Delivered?
+              </button>
+            </div>
           )}
+        </div>
+      )}
+
+      {/* Receiving status */}
+      {(isDelivered || (order.receivable && !order.is_commissary) || (isFulfilled && order.auto_received)) && (
+        <div className={`receive-banner no-print ${isDelivered || order.receivable ? 'is-active' : ''}`}>
           {isDelivered && (
             <span><strong>Delivered</strong>{order.delivered_by ? ` by ${order.delivered_by}` : ''} at {fmtTime(order.delivered_at)}.
               {' '}Everything counts as received unless you change it. Changes until <strong>{fmtWhen(order.receive_by)}</strong>,
@@ -719,7 +757,10 @@ export default function PurchaseOrderDetailPage() {
                 Auto-saves · syncs every 30s
               </span>
             )}
-            {receiveMode && (
+            {onTheWay && (
+              <span style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>What's on the truck</span>
+            )}
+            {receiveMode && !onTheWay && (
               <span style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>
                 Sent · Received: change only what's wrong
               </span>
@@ -778,7 +819,14 @@ export default function PurchaseOrderDetailPage() {
         )}
 
         {/* Receive mode header */}
-        {receiveMode && (
+        {onTheWay && (
+          <div className="order-row order-row-header" style={{ gridTemplateColumns: '1fr 90px 90px' }}>
+            <div className="order-cell">Product</div>
+            <div className="order-cell order-cell-qty" style={{ textAlign: 'right' }}>Sent</div>
+            <div className="order-cell order-cell-unit">Unit</div>
+          </div>
+        )}
+        {receiveMode && !onTheWay && (
           <div className="order-row order-row-header"
             style={{ gridTemplateColumns: '1fr 70px 70px 96px 110px 1fr' }}>
             <div className="order-cell">Product</div>
@@ -791,17 +839,20 @@ export default function PurchaseOrderDetailPage() {
         )}
 
         {/* Commissary sections */}
-        {order.is_commissary && order.sections?.length > 0 && !receiveMode ? (
+        {/* Shown in the picker's sections, also while on its way */}
+        {order.is_commissary && order.sections?.length > 0 && (!receiveMode || onTheWay) ? (
           <>
-            <div className="order-row order-row-header" style={{ gridTemplateColumns: commCols }}>
+            {!onTheWay && <div className="order-row order-row-header" style={{ gridTemplateColumns: commCols }}>
               <div className="order-cell">Product</div>
               <div className="order-cell order-cell-qty">Qty</div>
               <div className="order-cell order-cell-unit">Unit</div>
               {shortCol && <div className="order-cell no-print" />}
               {delCol && <div className="order-cell no-print" />}
-            </div>
+            </div>}
             {order.sections.map(section => {
-              const sectionItems = order.items?.filter(i => i.comm_section_id === section.id) || []
+              // On its way: only what is on the truck (lines sent 0 are left out)
+              const sectionItems = order.items?.filter(i => i.comm_section_id === section.id
+                && (!onTheWay || Number(i.order_quantity ?? 0) > 0)) || []
               if (!sectionItems.length) return null
               const isCollapsed  = collapsedSections.has(section.id)
               // Count like the pick screen: lines the store asked for, or with an
@@ -818,7 +869,9 @@ export default function PurchaseOrderDetailPage() {
                     <span style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.65rem', opacity: 0.8 }}>
                       {section.completed_by && !isShipped && <span>complete · {section.completed_by}</span>}
                       {!section.completed_by && section.held && <span>{section.claimed_by} is picking</span>}
-                      {pickedCount > 0 && <span>{pickedCount}/{onList.length} ✓</span>}
+                      {onTheWay
+                        ? <span>{sectionItems.length} line{sectionItems.length === 1 ? '' : 's'}</span>
+                        : pickedCount > 0 && <span>{pickedCount}/{onList.length} ✓</span>}
                       <span>{isCollapsed ? '▶' : '▼'}</span>
                     </span>
                   </div>

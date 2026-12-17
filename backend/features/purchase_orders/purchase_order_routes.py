@@ -207,13 +207,16 @@ def list_purchase_orders():
                 v.id   AS vendor_id,
                 v.name AS vendor_name,
                 l.location_name,
+                st.name AS sheet_name,          -- the count sheet the order came from (its "name")
                 COUNT(poi.id) AS line_item_count
             FROM purchase_orders po
             JOIN vendors v    ON po.vendor_id      = v.id
             LEFT JOIN locations l  ON l.store_guid::text = po.location_id
+            LEFT JOIN sheet_submissions ssub ON ssub.id = po.sheet_submission_id
+            LEFT JOIN sheet_templates st     ON st.id = ssub.template_id
             LEFT JOIN purchase_order_items poi ON poi.purchase_order_id = po.id
             {where}
-            GROUP BY po.id, v.id, v.name, l.location_name
+            GROUP BY po.id, v.id, v.name, l.location_name, st.name
             ORDER BY {order_by}
             LIMIT :limit OFFSET :offset
         """), params).mappings().all()
@@ -743,6 +746,27 @@ def update_purchase_order(po_id):
                 return jsonify({'error': 'Picking statuses are set by the pick screen'}), 400
             if new_status == 'delivered':
                 return jsonify({'error': 'Delivered is set by the commissary driver at the store (Mark delivered)'}), 400
+            if new_status in ('open', 'accepted', 'shipped'):
+                # Sent back from delivered / received: the drop-off and receiving
+                # start over (sign-offs keep the history), so the order never shows
+                # "shipped" with a delivery on it
+                prev = conn.execute(text("SELECT status FROM purchase_orders WHERE id = :id FOR UPDATE"),
+                                    {'id': po_id}).scalar()
+                if prev in ('delivered', 'fulfilled'):
+                    conn.execute(text("""
+                        UPDATE purchase_orders SET
+                            delivered_at = NULL, delivered_by = NULL, receive_by = NULL,
+                            received_at = NULL, fulfilled_at = NULL, fulfilled_by = NULL,
+                            auto_received = FALSE
+                        WHERE id = :id
+                    """), {'id': po_id})
+                    conn.execute(text("""
+                        UPDATE purchase_order_items SET
+                            dropped_at = NULL, dropped_by = NULL,
+                            received_status = NULL, received_quantity = NULL, received_base_quantity = NULL,
+                            received_note = NULL, received_by = NULL, received_at = NULL
+                        WHERE purchase_order_id = :id
+                    """), {'id': po_id})
             conn.execute(text("""
                 UPDATE purchase_orders SET
                     status        = COALESCE(:status, status),
