@@ -274,3 +274,7 @@
 @media (max-width: 760px) {
   .ship-card-actions { flex-basis: 100%; }
 }
+
+/* Order name header (order_names.py): STORE · name / details / note */
+.po-title { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 0.1rem; line-height: 1.25; }
+.po-title-ref { margin: 2px 0 0; font-size: 0.8rem; font-style: italic; color: var(--text-secondary); }

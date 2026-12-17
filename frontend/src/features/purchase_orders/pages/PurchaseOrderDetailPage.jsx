@@ -3,9 +3,9 @@ import { useParams, useNavigate } from 'react-router-dom'
 import axios from 'axios'
 import { useAuth } from '../../../core/auth/AuthContext.js'
 import { NumericInput } from '../../../core/components/NumericInput.jsx'
-import { formatDate, toDateInputValue } from '../../../core/utils/dateUtils.js'
+import { formatDate, formatDateShort, toDateInputValue } from '../../../core/utils/dateUtils.js'
 import { useDebounce } from '../../../core/hooks/useDebounce.js'
-import { orderReasonLabel, orderStatusBadge, orderStatusLabel, PICK_STATUSES } from '../orderConstants.js'
+import { orderReasonLabel, orderStatusBadge, orderStatusLabel, PICK_STATUSES, orderName, vendorNote, orderKindLabel } from '../orderConstants.js'
 import { useOperator } from '../../../core/operators/OperatorContext.jsx'
 import '../../../core/styles/shared-ui.css'
 import '../../../core/styles/order-and-print.css'
@@ -549,8 +549,18 @@ export default function PurchaseOrderDetailPage() {
           <button className="btn btn-ghost"
             onClick={() => (window.history.state?.idx > 0 ? navigate(-1) : navigate('/orders/history'))}>← Back</button>
           <div>
-            <h1 className="page-title">{order.vendor_name}</h1>
-            <p className="page-subtitle">{order.location_name} · {formatDate(order.order_date)}</p>
+            {/* The order name is the title (order_names.py): name / store · delivery · # · items [· vendor] / note */}
+            <h1 className="page-title po-title">{orderName(order)}</h1>
+            <p className="page-subtitle">
+              {[
+                order.location_name,
+                `${order.order_type === 'unscheduled' ? 'Needed by' : 'Delivery'} ${formatDateShort(order.expected_date || order.due_day || order.order_date).replace(`, ${new Date().getFullYear()}`, '')}`,
+                `#${order.id}`,
+                `${(order.items || []).length} ${(order.items || []).length === 1 ? 'item' : 'items'}`,
+                vendorNote(order),
+              ].filter(Boolean).join(' · ')}
+            </p>
+            {order.reference && <p className="po-title-ref">{order.reference}</p>}
           </div>
         </div>
         <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', flexWrap: 'wrap' }}>
@@ -559,7 +569,7 @@ export default function PurchaseOrderDetailPage() {
             {orderStatusLabel(order.status)}
           </span>
           <span className={`badge ${order.is_commissary ? 'badge-warning' : 'badge-info'}`}>
-            {order.is_commissary ? 'Commissary' : 'Purchase'}
+            {orderKindLabel(order)}
           </span>
           {order.order_type === 'unscheduled' && (
             <span className="badge badge-neutral" title="Placed by hand, not from an order sheet">
@@ -690,12 +700,6 @@ export default function PurchaseOrderDetailPage() {
             )}
           </div>
 
-          {order.reference && (
-            <div style={{ display: 'flex', alignItems: 'center', gap: '0.3rem' }}>
-              <span style={{ color: 'var(--text-muted)', fontWeight: 600, fontSize: '0.65rem', textTransform: 'uppercase' }}>Ref</span>
-              <span style={{ color: 'var(--text-secondary)' }}>{order.reference}</span>
-            </div>
-          )}
 
           {order.shipped_at && (
             <div style={{ display: 'flex', alignItems: 'center', gap: '0.3rem' }}>

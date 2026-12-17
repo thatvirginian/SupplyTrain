@@ -305,9 +305,14 @@ export default function UnscheduledOrderNewPage() {
           <input className="input" type="date" value={neededBy} min={editing ? undefined : todayLocal()} disabled={locked}
             onChange={e => setNeededBy(e.target.value)} />
         </label>
-        <label className="uo-field uo-f-ref"><span>Reference (order name)</span>
+        <label className="uo-field uo-f-ref"><span>Reference / note</span>
           <input className="input" value={reference} maxLength={256} disabled={locked}
-            placeholder="Customer, catering #" onChange={e => setReference(e.target.value)} />
+            placeholder="Customer, catering #…" onChange={e => setReference(e.target.value)} />
+        </label>
+        <label className="uo-field uo-f-notes"><span>Notes for the order</span>
+          <textarea className="input" rows={1} value={notes} disabled={locked}
+            placeholder="Setup, timing, substitutions…"
+            onChange={e => setNotes(e.target.value)} />
         </label>
       </div>
 
@@ -406,10 +411,6 @@ export default function UnscheduledOrderNewPage() {
             </p>
           )}
 
-          <label className="uo-notes"><span>Notes for the order</span>
-            <textarea className="input" rows={2} value={notes} disabled={locked}
-              placeholder="Anything the commissary or vendor should know" onChange={e => setNotes(e.target.value)} />
-          </label>
         </div>
       </div>
 

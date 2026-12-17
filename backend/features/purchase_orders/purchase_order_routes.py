@@ -43,6 +43,7 @@ from core.database import get_engine
 from core.units import load_base_units, load_conversion_map, base_factor
 from core.operators import signer_for, record_signoff, OperatorRequired, operator_required_response, \
     hash_token, SESSION_HEADER
+from features.purchase_orders.order_names import order_name_sql, order_file_name
 from features.purchase_orders.receiving import (
     finalize_due_orders, receive_by_for, receivable, order_for_receiving, STORE_TZ,
 )
@@ -186,7 +187,7 @@ def list_purchase_orders():
     if q:
         # store, order (sheet) name, reference, reason; "#1482" or "1482" also matches the number
         qn = q.lstrip('#')
-        filters.append('(l.location_name ILIKE :q OR st.name ILIKE :q OR po.reference ILIKE :q '
+        filters.append('(l.location_name ILIKE :q OR st.name ILIKE :q OR EXISTS (SELECT 1 FROM sheet_templates qt WHERE qt.id = po.sheet_template_id AND qt.name ILIKE :q) OR po.reference ILIKE :q '
                        'OR po.reason ILIKE :q' + (' OR po.id = :qid' if qn.isdigit() else '') + ')')
         params['q'] = f'%{q}%'
         if qn.isdigit():
@@ -245,7 +246,8 @@ def list_purchase_orders():
                 v.id   AS vendor_id,
                 v.name AS vendor_name,
                 l.location_name,
-                st.name AS sheet_name,          -- the count sheet the order came from (its "name")
+                st.name AS sheet_name,          -- the count sheet the order came from
+                {order_name_sql('po')} AS order_name,   -- see order_names.py
                 COUNT(poi.id) AS line_item_count,
                 (SELECT COUNT(*) FROM comm_order_sections cs WHERE cs.purchase_order_id = po.id)
                     AS sections_total,
@@ -296,6 +298,8 @@ def purchase_order_pdf(po_id):
                 po.fulfilled_at, po.fulfilled_by,
                 po.sheet_submission_id,
                 po.order_type, po.reason, po.reference,
+                """ + order_name_sql('po') + """ AS order_name,
+                (SELECT COUNT(*) FROM purchase_order_items c WHERE c.purchase_order_id = po.id) AS line_count,
                 v.name AS vendor_name,
                 l.location_name,
                 l.abbreviation
@@ -454,21 +458,20 @@ def purchase_order_pdf(po_id):
     par_style = sty('P', fontSize=6,   fontName='Times-Roman',    textColor=GREY,   leading=5)
     short_sty = sty('X', fontSize=6,   fontName='Times-Bold', textColor=RED,  leading=5)
 
-    # Col widths: Product | Status | Ordered | Par | On Hand | Status
-    ITEM_W = [COL_W * 0.35, COL_W * 0.15, COL_W * 0.10, COL_W * 0.10, COL_W * 0.13, COL_W * 0.17 ]
+    # Columns: Product | Unit | O/H | Par | Ord | Status. Unscheduled orders have no
+    # count behind them, so O/H and Par (always blank) are left out.
+    counted = po['order_type'] != 'unscheduled'
+    if counted:
+        ITEM_W = [COL_W * 0.35, COL_W * 0.15, COL_W * 0.10, COL_W * 0.10, COL_W * 0.13, COL_W * 0.17]
+        HEADS  = ['Product', 'Unit', 'O/H', 'Par', 'Ord', 'Status']
+    else:
+        ITEM_W = [COL_W * 0.50, COL_W * 0.17, COL_W * 0.15, COL_W * 0.18]
+        HEADS  = ['Product', 'Unit', 'Ord', 'Status']
 
     def build_section_table(section):
         rows = []
-        rows.append([Paragraph(section['name'], sec_hdr), '', '', '', '',''])
-        rows.append([
-            Paragraph('Product',  sub_hdr),
-            Paragraph('Unit', sub_hdr),
-            Paragraph('O/H', sub_hdr),
-            Paragraph('Par', sub_hdr),
-            Paragraph('Ord',  sub_hdr),
-            Paragraph('Status', sub_hdr),
-
-        ])
+        rows.append([Paragraph(section['name'], sec_hdr)] + [''] * (len(HEADS) - 1))
+        rows.append([Paragraph(h, sub_hdr) for h in HEADS])
         for item in section['items']:
             par_text = ''
             if item['par_qty'] is not None:
@@ -498,15 +501,12 @@ def purchase_order_pdf(po_id):
                 unit_text = item['order_unit'] or ''
 
             name_style = short_sty if item['is_short'] else item_name
-            rows.append([
-                Paragraph(item['product_name'], name_style),
-                Paragraph(unit_text, par_style),
-                Paragraph(oh_text,    par_style),
-                Paragraph(par_text, par_style),
-                Paragraph(order_text, par_style),
-                Paragraph(status_text, short_sty if item['is_short'] else par_style),
-
-            ])
+            cells = [Paragraph(item['product_name'], name_style), Paragraph(unit_text, par_style)]
+            if counted:
+                cells += [Paragraph(oh_text, par_style), Paragraph(par_text, par_style)]
+            cells += [Paragraph(order_text, par_style),
+                      Paragraph(status_text, short_sty if item['is_short'] else par_style)]
+            rows.append(cells)
 
         row_count = len(rows)
         t = Table(rows, colWidths=ITEM_W, repeatRows=2)
@@ -544,6 +544,20 @@ def purchase_order_pdf(po_id):
     logo_path   = os.path.join(os.path.dirname(__file__), '..', 'frontend', 'public', 'logo.png')
     order_date  = str(po['order_date'])[:10] if po['order_date'] else '—'
     status_str  = po['status'].upper()
+    due         = po['expected_date'] or po['order_date']
+    if due and not hasattr(due, 'day'):
+        from datetime import date as _date
+        try:
+            due = _date.fromisoformat(str(due)[:10])
+        except ValueError:
+            pass
+    due_text    = f"{due:%a, %b} {due.day}" if hasattr(due, 'day') else str(due or '')[:10]
+    sub_parts   = [po['location_name'] or '',
+                   f"{'Needed by' if po['order_type'] == 'unscheduled' else 'Delivery'} {due_text}" if due else '',
+                   f"#{po['id']}", f"{po['line_count']} {'item' if po['line_count'] == 1 else 'items'}"]
+    if not po['is_commissary']:
+        sub_parts.append(f"from {po['vendor_name']}")
+    sub_parts = [x for x in sub_parts if x]
 
     def draw_header(canvas, doc):
         canvas.saveState()
@@ -560,18 +574,30 @@ def purchase_order_pdf(po_id):
             canvas.drawString(MARGIN, y_top - 0.25*inch, "Anita's New Mexico")
             x_title = MARGIN + 1.4*inch
 
+        # The order name is the title (order_names.py):
+        #   name  /  Store · Delivery <day> · #id · n items [· from <vendor>]  /  reference
+        meta_x  = PAGE_W - MARGIN - 2.2*inch
+        room    = meta_x - x_title - 0.15*inch
+        title   = po['order_name'] or ' · '.join(x for x in [po['location_name'], po['vendor_name']] if x)
+        size = 14
+        while size > 9 and canvas.stringWidth(title, 'Helvetica-Bold', size) > room:
+            size -= 0.5
+        while len(title) > 4 and canvas.stringWidth(title, 'Helvetica-Bold', size) > room:
+            title = title[:-2].rstrip() + '…'
         canvas.setFillColor(DARK)
-        canvas.setFont('Helvetica-Bold', 14)
-        canvas.drawString(x_title, y_top - 0.28*inch, po['location_name'] or '')
+        canvas.setFont('Helvetica-Bold', size)
+        canvas.drawString(x_title, y_top - 0.26*inch, title)
         canvas.setFont('Helvetica', 7.5)
         canvas.setFillColor(GREY)
-        kind = po['is_commissary'] and 'Commissary' or 'Purchase'
-        if po['order_type'] == 'unscheduled':
-            kind += f" · Unscheduled ({(po['reason'] or 'other').title()})"
-        canvas.drawString(x_title, y_top - 0.44*inch, f"{po['vendor_name']} · {kind}")
+        canvas.drawString(x_title, y_top - 0.42*inch, ' · '.join(sub_parts))
+        if po['reference']:
+            canvas.setFont('Helvetica-Oblique', 7.5)
+            ref = po['reference']
+            while len(ref) > 4 and canvas.stringWidth(ref, 'Helvetica-Oblique', 7.5) > room:
+                ref = ref[:-2].rstrip() + '…'
+            canvas.drawString(x_title, y_top - 0.55*inch, ref)
 
         # Right side meta
-        meta_x = PAGE_W - MARGIN - 2.2*inch
         lines = [
             ('Order Date', order_date),
             ('Status',     status_str),
@@ -581,11 +607,6 @@ def purchase_order_pdf(po_id):
             lines.append(('Shipped', f"{str(po['shipped_at'])[:10]} · {(po['shipped_by'] or '').split('@')[0]}"))
         if po['fulfilled_at']:
             lines.append(('Fulfilled', f"{str(po['fulfilled_at'])[:10]} · {(po['fulfilled_by'] or '').split('@')[0]}"))
-        if po['order_type'] == 'unscheduled':
-            if po['expected_date']:
-                lines.append(('Needed by', str(po['expected_date'])[:10]))
-            if po['reference']:
-                lines.append(('Reference', po['reference']))
         if po['notes']:
             lines.append(('Notes', po['notes']))
 
@@ -639,7 +660,7 @@ def purchase_order_pdf(po_id):
     buf2.seek(0)
 
     from flask import send_file
-    filename = f"order-{po_id}-{po['vendor_name']}-{order_date}.pdf".replace(' ', '-')
+    filename = order_file_name(po['order_name'], po['location_name'], due, po_id, po['vendor_name'])
     return send_file(buf2, mimetype='application/pdf', as_attachment=False, download_name=filename)
 
 
@@ -662,6 +683,7 @@ def get_purchase_order(po_id):
                 po.sheet_submission_id,
                 po.order_type, po.reason, po.reference,
                 po.created_at, po.updated_at,
+                """ + order_name_sql('po') + """ AS order_name,
                 v.id   AS vendor_id,
                 v.name AS vendor_name,
                 l.location_name

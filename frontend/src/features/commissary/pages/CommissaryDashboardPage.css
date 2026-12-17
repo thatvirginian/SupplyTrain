@@ -101,3 +101,6 @@ a.cd-store:hover { text-decoration: underline; }
   text-decoration: none;
 }
 .cd-older:hover { background: var(--bg-raised); }
+
+/* Order name beside the store (order_names.py) */
+.cd-oname { margin-left: 0.35rem; font-weight: 500; color: var(--text-secondary); }

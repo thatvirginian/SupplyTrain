@@ -37,7 +37,7 @@ import { NumericInput } from '../../../core/components/NumericInput.jsx'
 import { useConfirm } from '../../../core/components/useConfirm.jsx'
 import { useOperator } from '../../../core/operators/OperatorContext.jsx'
 import { formatDate } from '../../../core/utils/dateUtils.js'
-import { orderStatusBadge, orderStatusLabel, orderReasonLabel } from '../orderConstants.js'
+import { orderStatusBadge, orderStatusLabel, orderReasonLabel, orderName, vendorNote } from '../orderConstants.js'
 import '../../../core/styles/shared-ui.css'
 import './PickOrderPage.css'
 
@@ -414,11 +414,12 @@ export default function PickOrderPage() {
       <div className="pick-top">
         <button className="btn btn-ghost pick-back" onClick={() => navigate(`/orders/${id}`)}>← Order</button>
         <div className="pick-title">
-          <h1>{order.location_name}</h1>
+          <h1>{orderName(order)}</h1>
           <span>
-            {order.order_type === 'unscheduled' ? 'Needed by' : 'Due'} {order.expected_date ? formatDate(order.expected_date) : '—'} · {order.vendor_name}
-            {order.order_type === 'unscheduled' && <> · Unscheduled ({orderReasonLabel(order.reason)})</>}
+            {order.location_name} · {order.order_type === 'unscheduled' ? 'Needed by' : 'Due'} {order.expected_date ? formatDate(order.expected_date) : '—'} · #{order.id}
+            {vendorNote(order) && <> · {vendorNote(order)}</>}
           </span>
+          {order.reference && <span className="pick-title-ref">{order.reference}</span>}
         </div>
         <div className="pick-progress">
           <span><b>{doneCount} of {shownSecs.length}</b> sections · <b>{markedAll} of {realItems.length}</b> lines</span>

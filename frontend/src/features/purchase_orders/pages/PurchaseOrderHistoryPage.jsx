@@ -3,7 +3,7 @@ import { useNavigate, useSearchParams } from 'react-router-dom'
 import axios from 'axios'
 import { formatDateShort } from '../../../core/utils/dateUtils.js'
 import { useAuth } from '../../../core/auth/AuthContext.js'
-import { orderReasonLabel, orderStatusLabel } from '../orderConstants.js'
+import { orderReasonLabel, orderStatusLabel, orderName, vendorNote, orderKindLabel } from '../orderConstants.js'
 import '../../../core/styles/shared-ui.css'
 import './PurchaseOrderHistoryPage.css'
 
@@ -162,14 +162,14 @@ export default function PurchaseOrderHistoryPage({ scope }) {
   const filterCount = active.filter(a => a.k !== 'st').length
 
   // ── Row pieces ─────────────────────────────────────────────────────────────
-  const orderName = (o) => o.sheet_name
-    || (o.order_type === 'unscheduled' ? [orderReasonLabel(o.reason), o.reference].filter(Boolean).join(' · ') : '')
-    || 'Order'
+  // Under the name: the reference note, and the vendor when it isn't the commissary
+  const orderSub = (o) => [o.reference, vendorNote(o)].filter(Boolean).join(' · ')
   const typeBadge = (o) => o.order_type === 'unscheduled'
     ? <span className={`oh-badge t-${o.reason || 'other'}`} title={o.reference || 'Unscheduled order'}>{orderReasonLabel(o.reason)}</span>
     : <span className="oh-badge" title="From the store's order sheet">Scheduled</span>
   const kindBadge = (o) => commView ? null
-    : <span className={`oh-badge ${o.is_commissary ? 't-commissary' : 't-purchase'}`}>{o.is_commissary ? 'Commissary' : 'Purchase'}</span>
+    : <span className={`oh-badge ${o.is_commissary ? 't-commissary' : 't-purchase'}`}
+        title={o.is_commissary ? 'Commissary order' : 'Outside vendor order'}>{orderKindLabel(o)}</span>
   const statusBadge = (o) => <span className={`oh-badge s-${o.status}`}>{statusName(o.status)}</span>
   const progress = (o) => o.status === 'picking' && o.sections_total
     ? <span className="oh-progress">{o.sections_done} of {o.sections_total} sections</span> : null
@@ -299,11 +299,11 @@ export default function PurchaseOrderHistoryPage({ scope }) {
           <table className="oh-table">
             <thead>
               <tr>
-                <th scope="col" style={{ width: '14%' }}>Store</th>
-                <th scope="col" style={{ width: commView ? '34%' : '30%' }}>Order</th>
-                <th scope="col" style={{ width: '13%' }}>{dateField === 'delivery' ? 'Delivery' : 'Ordered'}</th>
-                <th scope="col" style={{ width: commView ? '11%' : '17%' }}>Type</th>
-                <th scope="col" style={{ width: '7%', textAlign: 'right' }}>Items</th>
+                <th scope="col" style={{ width: '12%' }}>Store</th>
+                <th scope="col" style={{ width: commView ? '41%' : '38%' }}>Order</th>
+                <th scope="col" style={{ width: '12%' }}>{dateField === 'delivery' ? 'Delivery' : 'Ordered'}</th>
+                <th scope="col" style={{ width: commView ? '8%' : '11%' }}>Type</th>
+                <th scope="col" style={{ width: '6%', textAlign: 'right' }}>Items</th>
                 <th scope="col" style={{ width: '17%' }}>Status</th>
                 <th scope="col" style={{ width: '4%' }} aria-label="Open" />
               </tr>
@@ -314,7 +314,7 @@ export default function PurchaseOrderHistoryPage({ scope }) {
                   <td className="oh-store">{o.location_name}</td>
                   <td className="oh-c-order">
                     <span className="oh-oname">{orderName(o)}</span><span className="oh-ono">#{o.id}</span>
-                    {!commView && <span className="oh-ovendor">{o.vendor_name}</span>}
+                    {orderSub(o) && <span className="oh-ovendor">{orderSub(o)}</span>}
                   </td>
                   <td>{listDate(dateField === 'delivery' ? o.expected_date : o.order_date)}</td>
                   <td><span style={{ display: 'inline-flex', gap: '0.3rem' }}>{kindBadge(o)}{typeBadge(o)}</span></td>
@@ -338,11 +338,12 @@ export default function PurchaseOrderHistoryPage({ scope }) {
                   <span className="oh-card-l2">
                     <span className="oh-oname">{orderName(o)}</span>
                     <span className="oh-ono">#{o.id}</span>
+                    {o.reference && <span className="oh-oref">{o.reference}</span>}
                     <span className="oh-right">
                       {!oneDay && `${listDate(dateField === 'delivery' ? o.expected_date : o.order_date)} · `}
                       {o.line_item_count} items
                       {o.status === 'picking' && o.sections_total ? ` · ${o.sections_done} of ${o.sections_total} sections` : ''}
-                      {!commView ? ` · ${o.vendor_name}` : ''}
+                      {vendorNote(o) ? ` · ${vendorNote(o)}` : ''}
                     </span>
                   </span>
                 </span>

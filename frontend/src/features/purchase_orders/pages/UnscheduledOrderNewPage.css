@@ -32,6 +32,8 @@
 .uo-f-reason { width: 160px; }
 .uo-f-date   { width: 170px; }
 .uo-f-ref    { flex: 1 1 220px; min-width: 200px; }
+.uo-f-notes  { flex: 1 1 100%; }
+.uo-f-notes textarea { min-height: 44px; resize: vertical; line-height: 1.4; padding-top: 0.6rem; }
 .uo-hint { margin: 0 0 0.9rem; font-size: 0.85rem; color: var(--text-secondary); }
 .uo-hint-small { font-size: 0.8rem; color: var(--text-secondary); }
 
@@ -118,11 +120,6 @@
 }
 .uo-qty:focus { outline: 2px solid #2563eb; outline-offset: 1px; }
 .uo-skipped { margin: 0; }
-
-.uo-notes { display: flex; flex-direction: column; gap: 0.35rem; margin-bottom: 1rem; }
-.uo-notes > span {
-  font-size: 0.72rem; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--text-secondary);
-}
 
 /* ── Bottom bar ──────────────────────────────────────────────────────────── */
 .uo-bar {

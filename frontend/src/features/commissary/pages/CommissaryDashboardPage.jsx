@@ -18,7 +18,7 @@ import axios from 'axios'
 import { useOperator } from '../../../core/operators/OperatorContext.jsx'
 import { useConfirm } from '../../../core/components/useConfirm.jsx'
 import { formatDate } from '../../../core/utils/dateUtils.js'
-import { orderReasonLabel, orderStatusLabel } from '../../purchase_orders/orderConstants.js'
+import { orderReasonLabel, orderStatusLabel, orderName } from '../../purchase_orders/orderConstants.js'
 import '../../../core/styles/shared-ui.css'
 import './CommissaryDashboardPage.css'
 
@@ -40,9 +40,10 @@ function More({ shown, total, to }) {
   return <Link className="cd-more" to={to}>+{total - shown} more →</Link>
 }
 
+// The order's name next to the store (order_names.py): "AR - CM - FOOD 1 - A" (additional),
+// or the count sheet's name, so two orders for one store can be told apart
 function Tag({ order }) {
-  if (order.order_type !== 'unscheduled') return null
-  return <span className="cd-tag">{orderReasonLabel(order.reason).toLowerCase()}</span>
+  return <span className="cd-oname" title={order.reference || undefined}>{orderName(order)}</span>
 }
 
 export default function CommissaryDashboardPage() {
@@ -73,12 +74,12 @@ export default function CommissaryDashboardPage() {
   }, [load])
 
   const accept = async (o) => {
-    if (!(await ask(`Accept ${o.location_name}'s order? The store can no longer change it.`,
+    if (!(await ask(`Accept ${o.location_name} · ${orderName(o)}? The store can no longer change it.`,
                     { title: 'Accept order', confirmLabel: 'Accept' }))) return
     setBusy(o.id); setMsg(null)
     try {
       await axios.post(`/api/purchase-orders/${o.id}/accept`)
-      setMsg({ kind: 'success', text: `${o.location_name} accepted.` })
+      setMsg({ kind: 'success', text: `${o.location_name} · ${orderName(o)} accepted.` })
     } catch (e) {
       setMsg({ kind: 'error', text: apiError(e, 'Not accepted.') })
     } finally { setBusy(null); load() }
@@ -89,12 +90,12 @@ export default function CommissaryDashboardPage() {
     if (shared) {
       try { who = await openSignIn() } catch { return }      // whoever takes it out
     }
-    if (!(await ask(`Ship ${o.location_name}'s order${who?.name ? ` as ${who.name}` : ''}?`,
+    if (!(await ask(`Ship ${o.location_name} · ${orderName(o)}${who?.name ? ` as ${who.name}` : ''}?`,
                     { title: 'Ship order', confirmLabel: 'Ship' }))) return
     setBusy(o.id); setMsg(null)
     try {
       const res = await axios.post(`/api/purchase-orders/${o.id}/ship`)
-      setMsg({ kind: 'success', text: `${o.location_name} shipped by ${res.data?.shipped_by || 'you'}.` })
+      setMsg({ kind: 'success', text: `${o.location_name} · ${orderName(o)} shipped by ${res.data?.shipped_by || 'you'}.` })
     } catch (e) {
       setMsg({ kind: 'error', text: apiError(e, 'Not shipped.') })
     } finally { setBusy(null); load() }
@@ -164,7 +165,7 @@ export default function CommissaryDashboardPage() {
               <span className="cd-muted">Accepted, not started:</span>
               {accepted.map(o => (
                 <button key={o.id} className="btn btn-ghost btn-sm" onClick={() => navigate(`/orders/${o.id}/pick`)}>
-                  {o.location_name}
+                  {o.location_name} · {orderName(o)}
                 </button>
               ))}
               {data.accepted_total > accepted.length && (

@@ -313,3 +313,4 @@
   .pick-row.is-open .pick-asked { margin-left: auto; }
 }
 .main-content:has(.operator-bar) .pick-rail { top: 49px; }
+.pick-title .pick-title-ref { font-style: italic; }

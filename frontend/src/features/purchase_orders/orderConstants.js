@@ -28,3 +28,15 @@ export const orderStatusLabel = (s) => ORDER_STATUSES.find(x => x.value === s)?.
 
 // Statuses in which a commissary order is picked on its pick screen
 export const PICK_STATUSES = ['accepted', 'picking', 'picked']
+
+// An order's NAME (server: order_names.py): the count sheet's name, or for an
+// unscheduled order its list's name + " - A" for additional ("AR - CM - FOOD 1 - A", "- A2" for a second
+// that day). Short on purpose: screens show the store, day and # around it.
+// The vendor is worth showing only when it isn't the commissary.
+// The day pair ("- WED for THU") and "- ADD 2" are kept on one line when a name wraps.
+export const orderName = (o) => (o?.order_name || o?.sheet_name || o?.vendor_name || 'Order')
+  .replace(/ - ([A-Z]{3}) for ([A-Z]{3})$/, '\u00a0-\u00a0$1\u00a0for\u00a0$2')
+  .replace(/ - ADD( \d+)?$/, (m, n) => `\u00a0-\u00a0ADD${n ? '\u00a0' + n.trim() : ''}`)
+// Short kind badges (user, Dec 17): CM = commissary order, VNDR = outside vendor
+export const orderKindLabel = (o) => (o?.is_commissary ? 'CM' : 'VNDR')
+export const vendorNote = (o) => (o && !o.is_commissary && o.vendor_name ? `from ${o.vendor_name}` : '')

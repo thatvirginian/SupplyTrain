@@ -35,6 +35,7 @@ from sqlalchemy import text
 from core.auth import comm_required, _get_user_location
 from core.database import get_engine
 from core.operators import IDLE_MINUTES
+from features.purchase_orders.order_names import order_name_sql
 
 logger = logging.getLogger(__name__)
 
@@ -52,6 +53,7 @@ def _order_rows(conn, status, today, tomorrow, limit=LIST_LIMIT):
     """(the first `limit` orders in this status due today/tomorrow, how many in all)"""
     rows = conn.execute(text(f"""
         SELECT po.id, po.status, po.location_id, l.location_name, po.order_type, po.reason,
+               po.reference, {order_name_sql('po')} AS order_name, po.is_commissary,
                po.expected_date, po.order_date, po.picked_at, {DUE} AS due,
                COUNT(i.id) FILTER (WHERE COALESCE(i.original_quantity, i.order_quantity, 0) > 0)
                                                   AS line_count,     -- lines the store asked for

@@ -28,6 +28,7 @@ import logging
 
 from core.auth import ADMIN, _has_role, store_required, _get_user_location
 from core.database import get_engine
+from features.purchase_orders.order_names import order_name_sql
 from core.operators import signer_for, record_signoff, OperatorRequired, operator_required_response
 from features.purchase_orders.receiving import receivable, order_for_receiving, STORE_TZ
 from features.purchase_orders.order_pick_routes import template_sort_join
@@ -52,7 +53,8 @@ def get_receiving(po_id):
                    (NOW() AT TIME ZONE :tz)::date AS today,
                    po.shipped_at, po.shipped_by, po.delivered_at, po.delivered_by,
                    po.receive_by, po.received_at, po.fulfilled_at, po.fulfilled_by, po.auto_received,
-                   po.sheet_submission_id, po.sheet_template_id, v.name AS vendor_name, l.location_name
+                   po.sheet_submission_id, po.sheet_template_id, v.name AS vendor_name, l.location_name,
+                   po.reference, """ + order_name_sql('po') + """ AS order_name
             FROM purchase_orders po
             JOIN vendors v ON v.id = po.vendor_id
             LEFT JOIN locations l ON l.store_guid::text = po.location_id
@@ -117,7 +119,7 @@ def get_receiving(po_id):
     result = {k: po[k] for k in ('id', 'status', 'is_commissary', 'order_type', 'order_date', 'expected_date',
                                  'due_day', 'shipped_at', 'shipped_by', 'delivered_at', 'delivered_by',
                                  'receive_by', 'received_at', 'fulfilled_at', 'fulfilled_by', 'auto_received',
-                                 'vendor_name', 'location_name')}
+                                 'vendor_name', 'location_name', 'order_name', 'reference')}
     result.update({
         'sections': [s['name'] for s in sorted(sections.values(), key=lambda s: s['sort'])],
         'sections_from': 'sheet' if tpl is not None else 'commissary',

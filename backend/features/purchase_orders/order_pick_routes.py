@@ -66,6 +66,7 @@ import math
 
 from core.auth import ADMIN, _has_role, comm_required, _get_user_location
 from core.database import get_engine
+from features.purchase_orders.order_names import order_name_sql
 from core.operators import (
     IDLE_MINUTES, signer_for, record_signoff, OperatorRequired, operator_required_response,
 )
@@ -339,7 +340,8 @@ def get_pick_view(po_id):
 
             order = conn.execute(text("""
                 SELECT po.id, po.status, po.order_date, po.expected_date, po.order_type, po.reason,
-                       po.picked_at, po.shipped_at, po.shipped_by, po.notes,
+                       po.picked_at, po.shipped_at, po.shipped_by, po.notes, po.reference, po.is_commissary,
+                       """ + order_name_sql('po') + """ AS order_name,
                        v.name AS vendor_name, l.location_name
                 FROM purchase_orders po
                 JOIN vendors v ON v.id = po.vendor_id

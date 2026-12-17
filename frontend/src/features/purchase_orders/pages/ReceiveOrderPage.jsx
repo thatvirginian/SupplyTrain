@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback, useMemo } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import axios from 'axios'
+import { orderName, vendorNote } from '../orderConstants.js'
 import { useOperator } from '../../../core/operators/OperatorContext.jsx'
 import { useConfirm } from '../../../core/components/useConfirm.jsx'
 import '../../../core/styles/shared-ui.css'
@@ -187,9 +188,13 @@ export default function ReceiveOrderPage() {
   if (error) return <div className="page"><div className="alert alert-error">{error}</div></div>
   if (!data)  return <div className="spinner">Loading...</div>
 
-  const title = driverMode ? `Drop-off · ${data.location_name}` : storeMode || done ? `Receiving · ${data.vendor_name}` : data.vendor_name
+  // Same order name as everywhere (order_names.py)
+  const title = `${driverMode ? 'Drop-off' : 'Receiving'} · ${orderName(data)}`
   const sub = [
-    driverMode ? `${data.vendor_name} #${data.id}` : `#${data.id} · for ${data.location_name}`,
+    data.location_name,
+    `#${data.id}`,
+    vendorNote(data) || (driverMode ? null : `from ${data.vendor_name}`),
+    data.reference,
     data.delivered_at ? `delivered ${timeOf(data.delivered_at)} by ${data.delivered_by}`
       : data.shipped_at ? `shipped ${timeOf(data.shipped_at)}${data.shipped_by ? ' by ' + data.shipped_by : ''}` : null,
   ].filter(Boolean).join(' · ')
