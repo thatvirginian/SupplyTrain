@@ -5,10 +5,12 @@
 # Rules live in receiving.py; deliver / receive / fulfill in purchase_order_routes.py.
 #
 # Lines are grouped by the STORE's count-sheet template sections: the template of
-# the sheet the order came from (purchase_orders.sheet_submission_id). An item in
-# several sections goes under the first (section order, then item order). Lines
-# not on that template: "Other". Orders with no sheet (unscheduled): their
-# commissary order sections, else "Other".
+# the sheet the order came from (purchase_orders.sheet_submission_id), or for an
+# unscheduled order the additional order list it was placed from
+# (purchase_orders.sheet_template_id). An item in several sections goes under the
+# first (section order, then item order). Lines not on that template: "Other".
+# Orders with neither (older unscheduled orders): their commissary order
+# sections, else "Other".
 #
 # Endpoints:
 #   GET  /api/purchase-orders/<id>/receiving    get_receiving
@@ -50,7 +52,7 @@ def get_receiving(po_id):
                    (NOW() AT TIME ZONE :tz)::date AS today,
                    po.shipped_at, po.shipped_by, po.delivered_at, po.delivered_by,
                    po.receive_by, po.received_at, po.fulfilled_at, po.fulfilled_by, po.auto_received,
-                   po.sheet_submission_id, v.name AS vendor_name, l.location_name
+                   po.sheet_submission_id, po.sheet_template_id, v.name AS vendor_name, l.location_name
             FROM purchase_orders po
             JOIN vendors v ON v.id = po.vendor_id
             LEFT JOIN locations l ON l.store_guid::text = po.location_id
@@ -60,6 +62,12 @@ def get_receiving(po_id):
             return jsonify({'error': 'Order not found'}), 404
         if not own_store_location(po['location_id'], conn):
             return jsonify({'error': 'This order is for another store'}), 403
+
+        # The store template whose sections the lines follow: the count sheet's, or
+        # for an unscheduled order the additional order list it was placed from
+        tpl = conn.execute(text("SELECT template_id FROM sheet_submissions WHERE id = :s"),
+                           {'s': po['sheet_submission_id']}).scalar() if po['sheet_submission_id'] \
+            else po['sheet_template_id']
 
         lines = conn.execute(text("""
             SELECT poi.id, poi.product_id, poi.product_name,
@@ -75,17 +83,15 @@ def get_receiving(po_id):
             LEFT JOIN comm_order_sections cs ON cs.id = poi.comm_section_id
             LEFT JOIN LATERAL (
                 SELECT ss.name, ss.sort_order AS sort, ssi.sort_order AS item_sort
-                FROM sheet_submissions sub
-                JOIN sheet_sections ss       ON ss.template_id = sub.template_id
+                FROM sheet_sections ss
                 JOIN sheet_section_items ssi ON ssi.section_id = ss.id AND ssi.product_id = poi.product_id
-                WHERE sub.id = :sheet
+                WHERE ss.template_id = :tpl
                 ORDER BY ss.sort_order, ss.id, ssi.sort_order, ssi.id
                 LIMIT 1
             ) sec ON TRUE
             """ + template_sort_join('poi') + """
             WHERE poi.purchase_order_id = :id
-        """), {'id': po_id, 'sheet': po['sheet_submission_id'],
-               'has_sheet': po['sheet_submission_id'] is not None}).mappings().all()
+        """), {'id': po_id, 'tpl': tpl, 'has_sheet': tpl is not None}).mappings().all()
 
     # Sections in the store's order; "Other" last
     sections, out = {}, []
@@ -114,7 +120,7 @@ def get_receiving(po_id):
                                  'vendor_name', 'location_name')}
     result.update({
         'sections': [s['name'] for s in sorted(sections.values(), key=lambda s: s['sort'])],
-        'sections_from': 'sheet' if po['sheet_submission_id'] else 'commissary',
+        'sections_from': 'sheet' if tpl is not None else 'commissary',
         'lines': out,
         'receivable': ok, 'receive_reason': why,
         'is_admin': _has_role(ADMIN),
