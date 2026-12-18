@@ -787,6 +787,14 @@ export default function PurchaseOrderDetailPage() {
           </div>
 
 
+          {order.accepted_at && (
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.3rem' }}>
+              <span style={{ color: 'var(--text-muted)', fontWeight: 600, fontSize: '0.65rem', textTransform: 'uppercase' }}>Accepted</span>
+              <span>{new Date(order.accepted_at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}</span>
+              {order.accepted_by && <span style={{ color: 'var(--text-muted)', fontSize: '0.7rem' }}>by {order.accepted_by}</span>}
+            </div>
+          )}
+
           {order.shipped_at && (
             <div style={{ display: 'flex', alignItems: 'center', gap: '0.3rem' }}>
               <span style={{ color: 'var(--text-muted)', fontWeight: 600, fontSize: '0.65rem', textTransform: 'uppercase' }}>Shipped</span>

@@ -675,7 +675,7 @@ def get_purchase_order(po_id):
                 po.id, po.location_id, po.order_date, po.expected_date,
                 po.status, po.is_commissary, po.notes,
                 po.created_by, po.submitted_at,
-                po.shipped_at, po.shipped_by, po.picked_at,
+                po.shipped_at, po.shipped_by, po.picked_at, po.accepted_at, po.accepted_by,
                 po.fulfilled_at, po.fulfilled_by,
                 po.delivered_at, po.delivered_by, po.receive_by, po.auto_received,
                 COALESCE(po.expected_date, po.order_date + 1) AS due_day,
@@ -1384,26 +1384,36 @@ def receive_order_item(item_id):
 @bp.route('/purchase-orders/<int:po_id>/accept', methods=['POST'])
 @comm_manage_required
 def accept_order(po_id):
-    """Accept order — commissary GM or admin locks it for picking."""
+    """
+    Accept order — commissary GM or admin locks it for picking (the store can no
+    longer change it). Signed (signing_plan.md Part B, Dec 18): on a shared login
+    the person signed in by PIN (nobody -> 428, the sign-in box opens); a personal
+    login signs as itself. accepted_at / accepted_by are recorded (they were not before).
+    """
     try:
         with get_engine().begin() as conn:
             po = conn.execute(text(
-                "SELECT status FROM purchase_orders WHERE id = :id"
+                "SELECT status, location_id, is_commissary FROM purchase_orders WHERE id = :id FOR UPDATE"
             ), {'id': po_id}).fetchone()
             if not po:
                 return jsonify({'error': 'Order not found'}), 404
             if po.status != 'open':
                 return jsonify({'error': f'Cannot accept order in {po.status} status'}), 400
+            signer = signer_for(conn, _get_user_location(conn) or po.location_id)
             conn.execute(text("""
                 UPDATE purchase_orders SET
-                    status     = 'accepted',
-                    updated_at = NOW()
+                    status      = 'accepted',
+                    accepted_at = NOW(),
+                    accepted_by = :by,
+                    updated_at  = NOW()
                 WHERE id = :id
-            """), {'id': po_id})
-            if conn.execute(text("SELECT is_commissary FROM purchase_orders WHERE id = :id"),
-                            {'id': po_id}).scalar():
+            """), {'id': po_id, 'by': signer['name']})
+            if po.is_commissary:
                 ensure_sections(conn, po_id)
-        return jsonify({'status': 'ok'})
+            record_signoff(conn, signer, 'purchase_order.accept', 'purchase_order', po_id, po.location_id)
+        return jsonify({'status': 'ok', 'accepted_by': signer['name']})
+    except OperatorRequired:
+        return operator_required_response()
     except Exception as e:
         logger.error(f'accept_order: {e}')
         return jsonify({'error': str(e)}), 500

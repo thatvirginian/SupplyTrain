@@ -5,6 +5,13 @@
 # The storage rules (drafts, latest submitted wins, fallback on delete) live in
 # inventory_count_service.py; read its header first.
 #
+# Who (PIN sign-in, signing_plan.md Part B, Dec 18): at a COMMISSARY location the
+# person signed in by PIN on a shared login starts, saves (each line's entered_by),
+# submits and corrects; nobody signed in -> 428 and the sign-in box opens. Sign-offs
+# inventory.start / inventory.submit / inventory.correct. Personal logins (admins)
+# sign as themselves. Store inventories still record the login until step 3
+# (_pin_applies is the one switch).
+#
 # Endpoints in this file:
 #   GET     /api/inventory-submissions                                                list_inventory_submissions
 #   GET     /api/inventory-submissions/<int:submission_id>                            get_inventory_submission
@@ -26,6 +33,8 @@ from core.auth import (
 from core.database import get_engine
 from core.units import load_base_units, load_conversion_map, base_factor
 from features.commissary.storage_areas import resolve_area, AreaError
+from features.commissary.commissary_access import is_commissary_location
+from core.operators import signer_for, record_signoff, OperatorRequired, operator_required_response
 from features.inventory.inventory_count_service import (
     supersede_line_pairs, insert_lines, replace_product_lines,
     sync_counts_from_entries, refresh_day_counts, adopt_day_counts,
@@ -73,6 +82,27 @@ def _to_base(conn, product_id, unit_id, quantity):
     conv = load_conversion_map(conn, [product_id], [unit_id], [base_unit_id]) if base_unit_id else {}
     factor = base_factor(conv, unit_id, base_unit_id, product_id)
     return (float(quantity) * factor if factor is not None else None), base_unit_id
+
+
+# =============================================================================
+# Who did it
+# =============================================================================
+
+def _pin_applies(conn, location_id):
+    """PIN signing on inventories: commissary locations now (Part B); stores in step 3."""
+    return is_commissary_location(conn, location_id)
+
+
+def _who(conn, location_id):
+    """
+    (name, signer) for inventory work at this location. Where PINs apply, the
+    person signed in on this device (raises OperatorRequired on a shared login with
+    nobody signed in); a personal login signs as itself. Elsewhere: the login, no signer.
+    """
+    if not _pin_applies(conn, location_id):
+        return g.user.get('email'), None
+    signer = signer_for(conn, location_id)
+    return signer['name'], signer
 
 
 # =============================================================================
@@ -485,10 +515,13 @@ def correct_inventory_product(submission_id, product_id):
             return jsonify({'error': 'Each unit can appear only once'}), 400
         lines[key] = q
 
-    user = g.user.get('email')
     try:
         with get_engine().begin() as conn:
             sub = _load_submission_for_user(conn, submission_id)
+            user, signer = _who(conn, sub.location_id)
+            if signer:
+                record_signoff(conn, signer, 'inventory.correct', 'inventory_submission', submission_id,
+                               sub.location_id, note=f'product {product_id}')
             adopt_day_counts(conn, sub.location_id, sub.count_date)
 
             row = conn.execute(text("""
@@ -530,6 +563,8 @@ def correct_inventory_product(submission_id, product_id):
                         'base_quantity': round(sum(r['base_quantity'] for r in rows), 6)})
     except AccessError:
         raise
+    except OperatorRequired:
+        return operator_required_response()
     except Exception as e:
         logger.error(f'correct_inventory_product: {e}')
         return jsonify({'error': str(e)}), 500
@@ -569,6 +604,7 @@ def create_inventory_submission():
                 if not location_id:
                     return jsonify({'error': 'No location is linked to your account'}), 403
             location_id = str(location_id)
+            who, signer = _who(conn, location_id)      # nobody signed in at a commissary -> 428
 
             assigned = conn.execute(text("""
                 SELECT 1
@@ -610,10 +646,15 @@ def create_inventory_submission():
                 'template_id':  template_id,
                 'location_id':  location_id,
                 'count_date':   count_date,
-                'submitted_by': g.user.get('email'),
+                'submitted_by': who,
             })
             new_id = result.fetchone().id
+            if signer:
+                record_signoff(conn, signer, 'inventory.start', 'inventory_submission', new_id, location_id,
+                               note=area['name'] if area else None)
         return jsonify({'id': new_id}), 201
+    except OperatorRequired:
+        return operator_required_response()
     except Exception as e:
         logger.error(f'create_inventory_submission: {e}')
         return jsonify({'error': str(e)}), 500
@@ -672,10 +713,10 @@ def save_inventory_entries(submission_id):
     except ValueError as e:
         return jsonify({'error': str(e)}), 400
 
-    user = g.user.get('email')
     try:
         with get_engine().begin() as conn:
             sub = _load_submission_for_user(conn, submission_id)
+            user, _signer = _who(conn, sub.location_id)    # each line's entered_by
             if sub.status == 'submitted' and not can_edit_submitted_inventory():
                 return jsonify({'error': 'This inventory has been submitted. Only an admin can change it.'}), 403
             if not payload:
@@ -755,6 +796,8 @@ def save_inventory_entries(submission_id):
         return jsonify({'status': 'ok', 'saved': len(changed_pids)})
     except AccessError:
         raise
+    except OperatorRequired:
+        return operator_required_response()
     except Exception as e:
         logger.error(f'save_inventory_entries: {e}')
         return jsonify({'error': str(e)}), 500
@@ -768,12 +811,12 @@ def submit_inventory(submission_id):
     its product totals are built from the saved lines, and it becomes the day's
     count for every product it counted (latest submitted inventory wins).
     """
-    user = g.user.get('email')
     try:
         with get_engine().begin() as conn:
             sub = _load_submission_for_user(conn, submission_id)
             if sub.status == 'submitted':
                 return jsonify({'error': 'Already submitted'}), 400
+            user, signer = _who(conn, sub.location_id)
             adopt_day_counts(conn, sub.location_id, sub.count_date)
 
             conn.execute(text("""
@@ -788,8 +831,13 @@ def submit_inventory(submission_id):
             sync_counts_from_entries(conn, submission_id, user, mark_changes=False)
             product_ids = _counted_product_ids(conn, submission_id)
             refresh_day_counts(conn, sub.location_id, sub.count_date, product_ids)
+            if signer:
+                record_signoff(conn, signer, 'inventory.submit', 'inventory_submission', submission_id,
+                               sub.location_id, note=f'{len(product_ids)} products')
 
         return jsonify({'status': 'submitted', 'item_count': len(product_ids)})
+    except OperatorRequired:
+        return operator_required_response()
     except AccessError:
         raise
     except Exception as e:
