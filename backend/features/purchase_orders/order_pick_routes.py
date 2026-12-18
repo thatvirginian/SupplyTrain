@@ -196,7 +196,8 @@ def _stock_for_lines(conn, comm_loc, po_id, items, areas):
                 continue
             q = e['base'] / f if (e['base'] is not None and f) else None
             per[a['id']] = {'quantity': None if q is None else round(q, 2),
-                            'counted': e['counted'], 'count_date': e['count_date']}
+                            'counted': e['counted'], 'count_date': e['count_date'],
+                            'counted_at': e.get('counted_at')}
         out[i['id']] = per
     return out
 

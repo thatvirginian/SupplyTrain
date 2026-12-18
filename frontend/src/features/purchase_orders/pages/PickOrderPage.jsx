@@ -290,7 +290,8 @@ export default function PickOrderPage() {
       text: q < 0 ? `est. ${fmt(q)} (below zero)` : low ? `only ~${fmt(q)} on hand` : `~${fmt(q)} on hand`,
       cls:  low ? 'pick-stock-low' : 'pick-stock-ok',
       low,
-      title: `Estimated: count of ${e.count_date} + made − picked since`,
+      title: `Estimated: count of ${e.count_date}${e.counted_at
+        ? ` (${new Date(e.counted_at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })})` : ''} + made − picked since`,
     }
   }
   const stockTag = (item, aid) => {

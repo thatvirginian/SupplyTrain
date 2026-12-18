@@ -75,16 +75,29 @@ def resolve_area(conn, location_id, area_id):
     return {'id': row['id'], 'name': row['name'], 'kind': row['kind']}
 
 
+# The moment a count stands for: when its inventory was submitted, but never later
+# than the end of its count day (store time). Needs `c` (inventory_area_counts),
+# `ivs` (its inventory_submissions row, LEFT JOIN) and the :tz param.
+COUNTED_AT = ("LEAST(COALESCE(ivs.submitted_at, 'infinity'::timestamptz), "
+              "((c.count_date + 1)::timestamp AT TIME ZONE :tz))")
+
+
 def estimate_stock(conn, location_id, product_ids, exclude_po_id=None, exclude_item_id=None):
     """
     Estimated on hand per area and product, in the product's base unit:
 
         the area's latest count (on or before today)
-      + made in production runs FOR that area dated after the count
-      - picked from that area (store orders) on days after the count
+      + made in production runs FOR that area after the count
+      - picked from that area (store orders) after the count
 
-    A count is the area's stock at the END of its day (End Inv is counted after
-    production), so that day's production and picks are already in it.
+    "After the count" is by TIME (user, Dec 18: picks made later the same day must
+    come off). The count's moment = when its inventory was submitted (a run's End
+    Inv is submitted with the run), but never later than the end of its count day
+    (a count entered late for an earlier day still counts as that day's stock).
+    Counts with no inventory behind them (history copied at go-live) = end of day.
+    Made: runs dated after the count day, plus runs ON the count day saved after
+    the count's moment (the run whose End Inv is the count is already in it).
+    Picks: picked after the count's moment.
     Picks of cancelled orders, of exclude_po_id (the order being picked: the
     estimate is what was there for it) and of exclude_item_id (one line: what
     was there for that line, used by the below-zero stop) are not taken off.
@@ -93,6 +106,7 @@ def estimate_stock(conn, location_id, product_ids, exclude_po_id=None, exclude_i
     Returns {(area_id, product_id): {
         'counted': bool,            False: no count yet, no estimate ('base' None)
         'count_date': 'YYYY-MM-DD' | None,
+        'counted_at': ISO time | None,  the count's moment (see above)
         'base': float | None,       the estimate (base unit); None when not counted
                                     or a quantity has no conversion to the base unit
         'base_unit_id': int,
@@ -111,9 +125,10 @@ def estimate_stock(conn, location_id, product_ids, exclude_po_id=None, exclude_i
     counts = conn.execute(text("""
         SELECT DISTINCT ON (c.storage_area_id, c.product_id)
                c.storage_area_id AS area_id, c.product_id, c.count_date,
-               c.base_quantity, c.base_unit_id
+               c.base_quantity, c.base_unit_id, """ + COUNTED_AT + """ AS counted_at
         FROM inventory_area_counts c
         JOIN storage_areas a ON a.id = c.storage_area_id AND a.active
+        LEFT JOIN inventory_submissions ivs ON ivs.id = c.inventory_submission_id
         WHERE c.location_id = :lid AND c.product_id = ANY(:pids)
           AND c.count_date <= CAST(:today AS date) AND c.base_quantity IS NOT NULL
         ORDER BY c.storage_area_id, c.product_id, c.count_date DESC
@@ -121,12 +136,14 @@ def estimate_stock(conn, location_id, product_ids, exclude_po_id=None, exclude_i
     if not counts:
         made, picked = [], []
     else:
-        latest = """
+        latest = f"""
             latest AS (
                 SELECT DISTINCT ON (c.storage_area_id, c.product_id)
-                       c.storage_area_id AS area_id, c.product_id, c.count_date
+                       c.storage_area_id AS area_id, c.product_id, c.count_date,
+                       {COUNTED_AT} AS counted_at
                 FROM inventory_area_counts c
                 JOIN storage_areas a ON a.id = c.storage_area_id AND a.active
+                LEFT JOIN inventory_submissions ivs ON ivs.id = c.inventory_submission_id
                 WHERE c.location_id = :lid AND c.product_id = ANY(:pids)
                   AND c.count_date <= CAST(:today AS date) AND c.base_quantity IS NOT NULL
                 ORDER BY c.storage_area_id, c.product_id, c.count_date DESC
@@ -139,7 +156,9 @@ def estimate_stock(conn, location_id, product_ids, exclude_po_id=None, exclude_i
             JOIN production_runs pr ON pr.id = ri.run_id AND pr.location_id = :lid
             JOIN latest l ON l.product_id = ri.product_id
                          AND l.area_id = COALESCE(pr.storage_area_id, :main)
-            WHERE pr.production_date > l.count_date
+            WHERE (pr.production_date > l.count_date
+                   OR (pr.production_date = l.count_date
+                       AND COALESCE(pr.submitted_at, pr.updated_at) > l.counted_at))
               AND pr.production_date <= CAST(:today AS date)
               AND ri.quantity > 0
             GROUP BY l.area_id, l.product_id, ri.base_unit_id
@@ -155,7 +174,7 @@ def estimate_stock(conn, location_id, product_ids, exclude_po_id=None, exclude_i
                                        AND po.status <> 'cancelled' AND po.id <> :ex
                                        AND i.id <> :exi
             JOIN latest l ON l.area_id = pk.storage_area_id AND l.product_id = i.product_id
-            WHERE CAST(pk.picked_at AT TIME ZONE :tz AS date) > l.count_date
+            WHERE pk.picked_at > l.counted_at
             GROUP BY l.area_id, l.product_id, pk.base_unit_id
         """), params).mappings().all()
 
@@ -173,13 +192,15 @@ def estimate_stock(conn, location_id, product_ids, exclude_po_id=None, exclude_i
     out = {}
     for a in areas:
         for pid in pids:
-            out[(a['id'], pid)] = {'counted': False, 'count_date': None, 'base': None,
+            out[(a['id'], pid)] = {'counted': False, 'count_date': None, 'counted_at': None, 'base': None,
                                    'base_unit_id': base_units.get(pid), 'missing_conversion': False}
     for r in counts:
         e = out.get((r['area_id'], r['product_id']))
         if e is None:
             continue
         e['counted'], e['count_date'] = True, str(r['count_date'])[:10]
+        ca = r['counted_at']
+        e['counted_at'] = ca.isoformat() if hasattr(ca, 'isoformat') else (str(ca) if ca else None)
         e['base'] = to_base(r['base_quantity'], r['base_unit_id'], r['product_id'])
         if e['base'] is None:
             e['missing_conversion'] = True
