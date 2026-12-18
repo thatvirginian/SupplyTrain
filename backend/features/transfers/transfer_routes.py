@@ -13,6 +13,11 @@
 #
 # Who: admin sees and does everything. Any other staff user (not readonly)
 # sees transfers in or out of their own store (locations.contact_email).
+# Signing (PIN, signing_plan.md step 3, Dec 18): on a shared login every change
+# needs someone signed in (428 -> sign-in box); created_by / sent_by / received_by /
+# cancelled_by get that person's name, and sign-offs transfer.create / .send /
+# .reopen / .receive / .cancel are logged. Commissary staff signed in on a store
+# device are refused (403 store_staff_required).
 #
 # Endpoints in this file:
 #   GET     /api/transfers                       list_transfers
@@ -37,6 +42,10 @@ from core.auth import (
     staff_required, admin_required, _is_admin, _get_user_location,
 )
 from core.database import get_engine
+from core.operators import (
+    device_signer, record_signoff, OperatorRequired, operator_required_response,
+    StoreStaffRequired, store_staff_required_response,
+)
 from core.units import (
     load_base_units, load_conversion_map, base_factor, load_unit_choices,
 )
@@ -56,6 +65,20 @@ class TransferError(Exception):
         super().__init__(message)
         self.message = message
         self.status  = status
+
+
+def _signer(conn, location_id):
+    """Who does this on the device (nobody on a shared login -> OperatorRequired)."""
+    return device_signer(conn, location_id, store_work=True)
+
+
+def _sign_errors(e):
+    """Response for a signing exception, else None."""
+    if isinstance(e, OperatorRequired):
+        return operator_required_response()
+    if isinstance(e, StoreStaffRequired):
+        return store_staff_required_response(e)
+    return None
 
 
 def _err(e):
@@ -391,6 +414,7 @@ def create_transfer():
                     raise TransferError('Your account is not linked to a location', 403)
                 if mine not in (from_loc, to_loc):
                     raise TransferError('Your store must be the sending or the receiving store', 403)
+            signer = _signer(conn, from_loc)
             _check_locations(conn, from_loc, to_loc)
             lines = _clean_lines(conn, data.get('items'))
 
@@ -408,12 +432,15 @@ def create_transfer():
                 'transfer_date': data.get('transfer_date') or date.today().isoformat(),
                 'reason':        reason,
                 'notes':         (data.get('notes') or '').strip() or None,
-                'by':            g.user.get('email'),
+                'by':            signer['name'],
             }).fetchone().id
             _write_lines(conn, tid, lines)
+            record_signoff(conn, signer, 'transfer.create', 'transfer', tid, _get_user_location(conn) or from_loc)
         return jsonify({'id': tid}), 201
     except TransferError as e:
         return _err(e)
+    except (OperatorRequired, StoreStaffRequired) as e:
+        return _sign_errors(e)
     except Exception as e:
         logger.error(f'create_transfer: {e}')
         return jsonify({'error': str(e)}), 500
@@ -474,6 +501,7 @@ def update_transfer(transfer_id):
             side = _user_side(conn, t)
             if not _actions(side, t['status'])['can_edit']:
                 raise TransferError(f"A {t['status']} transfer cannot be changed", 400)
+            _signer(conn, t['from_location_id'])      # someone signed in, not commissary staff
 
             from_loc = data.get('from_location_id', t['from_location_id'])
             to_loc   = data.get('to_location_id',   t['to_location_id'])
@@ -511,6 +539,8 @@ def update_transfer(transfer_id):
         return jsonify({'status': 'ok'})
     except TransferError as e:
         return _err(e)
+    except (OperatorRequired, StoreStaffRequired) as e:
+        return _sign_errors(e)
     except Exception as e:
         logger.error(f'update_transfer: {e}')
         return jsonify({'error': str(e)}), 500
@@ -536,17 +566,26 @@ def delete_transfer(transfer_id):
 # =============================================================================
 
 def _transition(transfer_id, action, apply):
-    """Load + lock, check the action is allowed for this user, run apply(conn, t)."""
+    """
+    Load + lock, check the action is allowed for this user, run apply(conn, t, signer)
+    and log the sign-off transfer.<send|reopen|receive|cancel>.
+    """
     try:
         with get_engine().begin() as conn:
             t    = _load_header(conn, transfer_id, lock=True)
             side = _user_side(conn, t)
             if not _actions(side, t['status'])[action]:
                 raise TransferError(f"Not allowed on a {t['status']} transfer", 400 if side == 'admin' else 403)
-            apply(conn, t)
+            own    = _get_user_location(conn)
+            signer = _signer(conn, own or t['from_location_id'])
+            apply(conn, t, signer)
+            record_signoff(conn, signer, 'transfer.' + action.replace('can_', ''), 'transfer', transfer_id,
+                           own or t['from_location_id'])
         return jsonify({'status': 'ok'})
     except TransferError as e:
         return _err(e)
+    except (OperatorRequired, StoreStaffRequired) as e:
+        return _sign_errors(e)
     except Exception as e:
         logger.error(f'transfer {action}: {e}')
         return jsonify({'error': str(e)}), 500
@@ -556,7 +595,7 @@ def _transition(transfer_id, action, apply):
 @staff_required
 def send_transfer(transfer_id):
     """Sending store (or admin): open -> sent. Locks the lines."""
-    def apply(conn, t):
+    def apply(conn, t, signer):
         n = conn.execute(text("SELECT COUNT(*) FROM transfer_items WHERE transfer_id = :id"),
                          {'id': transfer_id}).scalar()
         if not n:
@@ -564,7 +603,7 @@ def send_transfer(transfer_id):
         conn.execute(text("""
             UPDATE transfers SET status = 'sent', sent_at = NOW(), sent_by = :by, updated_at = NOW()
             WHERE id = :id
-        """), {'id': transfer_id, 'by': g.user.get('email')})
+        """), {'id': transfer_id, 'by': signer['name']})
     return _transition(transfer_id, 'can_send', apply)
 
 
@@ -572,7 +611,7 @@ def send_transfer(transfer_id):
 @staff_required
 def reopen_transfer(transfer_id):
     """Sending store (or admin): sent -> open, to fix a line before it is received."""
-    def apply(conn, t):
+    def apply(conn, t, signer):
         conn.execute(text("""
             UPDATE transfers SET status = 'open', sent_at = NULL, sent_by = NULL, updated_at = NOW()
             WHERE id = :id
@@ -591,7 +630,7 @@ def receive_transfer(transfer_id):
     """
     data = request.get_json(force=True) or {}
 
-    def apply(conn, t):
+    def apply(conn, t, signer):
         by_id = {}
         for raw in data.get('items') or []:
             try:
@@ -642,7 +681,7 @@ def receive_transfer(transfer_id):
             UPDATE transfers SET status = 'received', received_at = NOW(), received_by = :by,
                    received_note = :note, updated_at = NOW()
             WHERE id = :id
-        """), {'id': transfer_id, 'by': g.user.get('email'),
+        """), {'id': transfer_id, 'by': signer['name'],
                'note': (data.get('received_note') or '').strip() or None})
     return _transition(transfer_id, 'can_receive', apply)
 
@@ -651,10 +690,10 @@ def receive_transfer(transfer_id):
 @staff_required
 def cancel_transfer(transfer_id):
     """Open: either store or admin. Sent: admin only. Received transfers cannot be cancelled."""
-    def apply(conn, t):
+    def apply(conn, t, signer):
         conn.execute(text("""
             UPDATE transfers SET status = 'cancelled', cancelled_at = NOW(), cancelled_by = :by,
                    updated_at = NOW()
             WHERE id = :id
-        """), {'id': transfer_id, 'by': g.user.get('email')})
+        """), {'id': transfer_id, 'by': signer['name']})
     return _transition(transfer_id, 'can_cancel', apply)

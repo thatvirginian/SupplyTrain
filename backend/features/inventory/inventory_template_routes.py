@@ -40,6 +40,8 @@ from core.units import has_base_conversion
 
 logger = logging.getLogger(__name__)
 
+from core.operators import inventory_location
+
 bp = Blueprint('inventory_template_routes', __name__, url_prefix='/api')
 
 
@@ -72,8 +74,11 @@ def list_inventory_templates():
                 ORDER BY it.name
             """)).mappings().all()
         else:
-            if not location_id and not is_admin:
-                location_id = get_user_location_or_raise(conn)
+            if not is_admin:
+                # Own location only; commissary staff on a store iPad get the commissary's (step 3)
+                location_id = inventory_location(conn)
+                if not location_id:
+                    raise ValueError('Could not determine location')
             rows = conn.execute(text("""
                 SELECT
                     it.id, it.name, it.notes, it.active,

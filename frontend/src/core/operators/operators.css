@@ -178,3 +178,10 @@
   white-space:   nowrap;
 }
 .op-comm-toggle { margin-top: 0.75rem; display: block; }
+
+/* Inventory pages while commissary staff are signed in on a store device (step 3) */
+.op-counting-notice {
+  background: rgba(37, 99, 235, 0.08);
+  color:      #1d4ed8;
+  border:     1px solid rgba(37, 99, 235, 0.25);
+}

@@ -186,6 +186,9 @@ def current_operator_session():
         s = current_session(conn, location_id) if location_id else current_session(conn)
         shared = is_shared_login(conn, location_id) if location_id else False
         name = _location_name(conn, location_id)
+        # Commissary staff on a store device: the commissary they count for (step 3)
+        cm_name = (_location_name(conn, s['clocked_in_location_id'])
+                   if s and s['commissary_staff'] and s['clocked_in_location_id'] else None)
     return jsonify({
         'location_id':   location_id,
         'location_name': name,
@@ -193,7 +196,8 @@ def current_operator_session():
         'idle_minutes':  IDLE_MINUTES,
         'pin_length':    PIN_LENGTH,
         'operator':      ({'name': s['display_name'], 'employee_guid': s['toast_employee_guid'],
-                           'from_commissary': bool(s['commissary_staff'])}
+                           'from_commissary': bool(s['commissary_staff']),
+                           'commissary_name': cm_name}
                           if s else None),
     })
 
@@ -337,8 +341,13 @@ def start_operator_session():
             WHERE id = :id
         """), {'id': p['id']})
     from_commissary = bool(clocked_in_at and str(clocked_in_at) != str(location_id))
+    cm_name = None
+    if from_commissary:
+        with get_engine().connect() as conn:
+            cm_name = _location_name(conn, clocked_in_at)
     return jsonify({'token': token,
-                    'operator': {'name': name, 'employee_guid': guid, 'from_commissary': from_commissary},
+                    'operator': {'name': name, 'employee_guid': guid, 'from_commissary': from_commissary,
+                                 'commissary_name': cm_name},
                     'idle_minutes': IDLE_MINUTES})
 
 

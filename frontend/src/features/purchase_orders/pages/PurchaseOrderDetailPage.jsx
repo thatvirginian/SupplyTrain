@@ -251,7 +251,7 @@ export default function PurchaseOrderDetailPage() {
   const receiveError = async (e, fallback) => {
     if (e.response?.data?.code === 'store_staff_required') {
       setActionMsg({ kind: 'error', text: e.response.data.error })
-      try { await openSignIn() } catch { /* closed */ }
+      if (!e.signInShown) { try { await openSignIn() } catch { /* closed */ } }
       return
     }
     setActionMsg({ kind: 'error', text: apiError(e, fallback) })

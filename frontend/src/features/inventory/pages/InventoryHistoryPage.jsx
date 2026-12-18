@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback } from 'react'
+import { useCommissaryCounting, CommissaryCountingNotice } from '../../../core/operators/OperatorContext.jsx'
 import { useNavigate } from 'react-router-dom'
 import { formatDate, formatDateShort } from '../../../core/utils/dateUtils.js'
 import axios from 'axios'
@@ -32,6 +33,7 @@ export default function InventoryHistoryPage() {
   const [source,     setSource]     = useState('')
   const [page,       setPage]       = useState(1)
   const PER_PAGE = 20
+  const countingFor = useCommissaryCounting()     // commissary staff on a store iPad (step 3)
 
   const fetchData = useCallback(async () => {
     setLoading(true)
@@ -47,7 +49,7 @@ export default function InventoryHistoryPage() {
     } finally {
       setLoading(false)
     }
-  }, [locationId, source, page])
+  }, [locationId, source, page, countingFor])   // eslint-disable-line react-hooks/exhaustive-deps
 
   const fetchLocations = useCallback(async () => {
     try {
@@ -65,6 +67,7 @@ export default function InventoryHistoryPage() {
 
   return (
     <div className="page">
+      <CommissaryCountingNotice />
       <div className="page-header">
         <div>
           <h1 className="page-title">Inventory History</h1>

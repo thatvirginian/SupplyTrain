@@ -6,10 +6,12 @@ import { useAuth } from '../../../core/auth/AuthContext.js'
 import '../../../core/styles/shared-ui.css'
 import '../../../core/styles/count-entry-sheet.css'
 import { useStorageAreas, mainArea, AreaSelect } from '../../commissary/components/AreaPicker.jsx'
+import { useCommissaryCounting, CommissaryCountingNotice } from '../../../core/operators/OperatorContext.jsx'
 
 export default function InventoryHomePage() {
   const navigate = useNavigate()
   const { isAdmin, isManager } = useAuth()
+  const countingFor = useCommissaryCounting()     // commissary staff on a store iPad (step 3)
 
   const [templates,   setTemplates]   = useState([])
   const [locations,   setLocations]   = useState([])    // admin only
@@ -27,7 +29,7 @@ export default function InventoryHomePage() {
   const [showForm, setShowForm] = useState(false)
 
   // Storage areas (commissaries): the area this inventory counts, default Main
-  const areas = useStorageAreas(locationId, isAdmin)
+  const areas = useStorageAreas(locationId, isAdmin, countingFor)
   const [areaId, setAreaId] = useState(null)
   useEffect(() => { setAreaId(mainArea(areas)?.id ?? null) }, [areas])
 
@@ -62,7 +64,7 @@ export default function InventoryHomePage() {
     } finally {
       setLoading(false)
     }
-  }, [isAdmin, locationId])
+  }, [isAdmin, locationId, countingFor])   // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => { fetchData() }, [fetchData])
 
@@ -125,6 +127,8 @@ export default function InventoryHomePage() {
           )}
         </div>
       </div>
+
+      <CommissaryCountingNotice />
 
       {/* New inventory card */}
       <div className="card" style={{ marginBottom: '1.5rem' }}>

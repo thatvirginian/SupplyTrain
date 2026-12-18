@@ -27,6 +27,15 @@
 #   record_signoff(conn, signer, action, entity_type, entity_id, location_id,
 #                  line_id=None, note=None)
 #   operator_required_response()    -> Flask (response, 428)
+#   device_signer(conn, fallback_location_id=None, store_work=False)
+#                                   -> signer for the DEVICE's location (login), or the
+#                                      fallback for a login without one (admin); with
+#                                      store_work, commissary staff signed in on a store
+#                                      device raise StoreStaffRequired (step 3)
+#   store_staff_required_response(e) -> Flask (response, 403)
+#   inventory_location(conn)        -> where inventory work on this device counts: the
+#                                      device's location, or the commissary when commissary
+#                                      staff are signed in on a store device (step 3)
 #   hash_token(token)               -> sha256 hex
 #
 # Use these inside get_engine().begin() so the session's last-seen time (and an
@@ -47,6 +56,19 @@ SESSION_HEADER = 'X-Operator-Session'
 
 class OperatorRequired(Exception):
     """A signed action on a shared login with nobody signed in."""
+
+
+class StoreStaffRequired(Exception):
+    """Store work tried by commissary staff signed in on a store device."""
+    def __init__(self, name):
+        super().__init__(name)
+        self.name = name
+
+
+def store_staff_required_response(e):
+    return jsonify({'error': f'{e.name} is signed in as commissary staff. Store staff do the store\'s '
+                             'counts, inventories and transfers: switch to your name.',
+                    'code': 'store_staff_required'}), 403
 
 
 def operator_required_response():
@@ -132,6 +154,38 @@ def signer_for(conn, location_id):
     email = g.user.get('email') or 'unknown'
     return {'employee_guid': None, 'name': email.split('@')[0], 'login_email': email,
             'clocked_in_location_id': None, 'commissary_staff': False}
+
+
+def _device_location(conn):
+    from core.auth import _get_user_location     # core.auth does not import this module
+    return _get_user_location(conn)
+
+
+def device_signer(conn, fallback_location_id=None, store_work=False):
+    """
+    The signer on this device: the session is checked against the device's own
+    location (a store iPad stays the store's even when the work is for the
+    commissary). Logins without a location (admins) use fallback_location_id.
+    """
+    signer = signer_for(conn, _device_location(conn) or fallback_location_id)
+    if store_work and signer.get('commissary_staff'):
+        raise StoreStaffRequired(signer['name'])
+    return signer
+
+
+def inventory_location(conn):
+    """
+    The location inventory work on this device is for. Commissary staff signed
+    in on a store device count the commissary's storage areas (the commissary
+    they are clocked in at), never the store's. None: login without a location.
+    """
+    device = _device_location(conn)
+    if not device:
+        return None
+    s = current_session(conn, device, touch=False)
+    if s and s['commissary_staff'] and s['clocked_in_location_id']:
+        return str(s['clocked_in_location_id'])
+    return str(device)
 
 
 def record_signoff(conn, signer, action, entity_type, entity_id, location_id,

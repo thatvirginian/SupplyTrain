@@ -4,6 +4,12 @@
 # Order Sheets (store side): create/open a sheet, enter counts, save drafts, PDF, delete, and SUBMIT.
 # Submitting creates the purchase orders and the inventory record.
 #
+# Who (PIN sign-in, signing_plan.md step 3, Dec 18): starting (or reopening) a sheet
+# and submitting it need someone signed in on a shared login (428 -> sign-in box);
+# one name goes on the sheet, its orders (created_by) and its inventory. Sign-offs
+# count_sheet.start / count_sheet.submit. Commissary staff signed in on a store
+# device can't start, save or submit the store's sheets (403 store_staff_required).
+#
 # Endpoints in this file:
 #   GET     /api/sheet-submissions                                    list_sheet_submissions
 #   POST    /api/sheet-submissions                                    create_sheet_submission
@@ -26,6 +32,10 @@ from core.auth import (
     can_edit_submitted_inventory,
 )
 from core.database import get_engine
+from core.operators import (
+    device_signer, current_session, record_signoff, OperatorRequired, operator_required_response,
+    StoreStaffRequired, store_staff_required_response,
+)
 from features.commissary.commissary_access import is_commissary_location
 from features.inventory.inventory_count_service import (
     adopt_day_counts, copy_sheet_entries, refresh_day_counts,
@@ -34,6 +44,14 @@ from features.inventory.inventory_count_service import (
 logger = logging.getLogger(__name__)
 
 bp = Blueprint('order_sheet_routes', __name__, url_prefix='/api')
+
+
+def _refuse_commissary_staff(conn):
+    """Saving a draft needs no name, but commissary staff on a store device don't count for the store."""
+    device = _get_user_location(conn)
+    s = current_session(conn, device, touch=False) if device else None
+    if s and s['commissary_staff']:
+        raise StoreStaffRequired(s['display_name'])
 
 
 # =============================================================================
@@ -194,6 +212,9 @@ def create_sheet_submission():
 
     try:
         with get_engine().begin() as conn:
+            # Whoever counts: signed in by PIN (nobody -> 428), not commissary staff
+            signer = device_signer(conn, location_id, store_work=True)
+
             # Check for existing draft
             existing = conn.execute(text("""
                 SELECT id FROM sheet_submissions
@@ -223,10 +244,15 @@ def create_sheet_submission():
                 'template_id':  template_id,
                 'location_id':  location_id,
                 'count_date':   count_date,
-                'submitted_by': g.user.get('email'),
+                'submitted_by': signer['name'],
             })
             submission_id = result.fetchone().id
+            record_signoff(conn, signer, 'count_sheet.start', 'sheet_submission', submission_id, location_id)
         return jsonify({'id': submission_id, 'existing': False}), 201
+    except OperatorRequired:
+        return operator_required_response()
+    except StoreStaffRequired as e:
+        return store_staff_required_response(e)
     except Exception as e:
         logger.error(f'create_sheet_submission: {e}')
         return jsonify({'error': str(e)}), 500
@@ -958,6 +984,7 @@ def save_draft_entries(submission_id):
 
     try:
         with get_engine().begin() as conn:
+            _refuse_commissary_staff(conn)
             has_section = _entries_have_section(conn)
 
             if cleared:
@@ -1112,6 +1139,8 @@ def save_draft_entries(submission_id):
             """), {'id': submission_id})
 
         return jsonify({'status': 'ok'})
+    except StoreStaffRequired as e:
+        return store_staff_required_response(e)
     except Exception as e:
         logger.error(f'save_draft_entries: {e}')
         return jsonify({'error': str(e)}), 500
@@ -1214,6 +1243,9 @@ def submit_sheet(submission_id):
         import time
         t0 = time.time()
         with get_engine().begin() as conn:
+            # One name on the sheet, its orders and its inventory (nobody signed in -> 428)
+            signer = device_signer(conn, sub['location_id'], store_work=True)
+            who = signer['name']
 
             # ── BATCH QUERY 1: entries + vendor info ──────────────────────────
             # Single query returns all entries with vendor info resolved
@@ -1510,7 +1542,7 @@ def submit_sheet(submission_id):
                     'order_date':         sub['count_date'],
                     'expected_date':      expected_date,
                     'vendor_id':          vid,
-                    'created_by':         g.user.get('email'),
+                    'created_by':         who,
                     'is_commissary':      is_comm,
                     'sheet_submission_id': submission_id,
                 })
@@ -1639,7 +1671,7 @@ def submit_sheet(submission_id):
                 'sheet_submission_id': submission_id,
                 'location_id':         sub['location_id'],
                 'count_date':          sub['count_date'],
-                'submitted_by':        g.user.get('email'),
+                'submitted_by':        who,
             })
             inv_submission_id = inv_sub_result.fetchone().id
 
@@ -1691,13 +1723,13 @@ def submit_sheet(submission_id):
                         'par_base_qty':       order_calc.get(e['product_id'], {}).get('par_base_qty'),
                         'order_qty':          po_item_map.get(e['product_id'], {}).get('order_quantity'),
                         'order_unit_id':      po_item_map.get(e['product_id'], {}).get('order_unit_id'),
-                        'entered_by':         g.user.get('email'),
+                        'entered_by':         who,
                     }
                     for e in inv_rows
                 ])
 
                 # The lines as counted (units), so the inventory can show them.
-                copy_sheet_entries(conn, inv_submission_id, submission_id, g.user.get('email'))
+                copy_sheet_entries(conn, inv_submission_id, submission_id, who)
 
                 # This inventory is the newest for the day: it takes the day's
                 # count for every product it counted.
@@ -1714,7 +1746,9 @@ def submit_sheet(submission_id):
                     submitted_by = :submitted_by,
                     updated_at   = NOW()
                 WHERE id = :id
-            """), {'id': submission_id, 'submitted_by': g.user.get('email')})
+            """), {'id': submission_id, 'submitted_by': who})
+            record_signoff(conn, signer, 'count_sheet.submit', 'sheet_submission', submission_id,
+                           sub['location_id'], note=f'{len(po_ids)} orders')
             logger.info(f'submit_sheet [{submission_id}] TOTAL: {time.time()-t0:.2f}s')
 
         return jsonify({
@@ -1726,6 +1760,10 @@ def submit_sheet(submission_id):
             'skipped_self_vendors':    skipped_self,
             'inventory_submission_id': inv_submission_id,
         })
+    except OperatorRequired:
+        return operator_required_response()
+    except StoreStaffRequired as e:
+        return store_staff_required_response(e)
     except Exception as e:
         logger.error(f'submit_sheet: {e}')
         return jsonify({'error': str(e)}), 500

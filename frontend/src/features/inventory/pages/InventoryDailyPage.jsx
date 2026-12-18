@@ -8,6 +8,7 @@
 // Data: GET /api/inventory/daily (backend/features/inventory/inventory_daily_routes.py)
 // =============================================================================
 import { useState, useEffect, useCallback } from 'react'
+import { useCommissaryCounting, CommissaryCountingNotice } from '../../../core/operators/OperatorContext.jsx'
 import { useNavigate } from 'react-router-dom'
 import axios from 'axios'
 import { useAuth } from '../../../core/auth/AuthContext.js'
@@ -56,8 +57,9 @@ export default function InventoryDailyPage() {
   const [vendorId,    setVendorId]    = useState('')
   const [countedOnly, setCountedOnly] = useState(false)
   const [areaId,      setAreaId]      = useState(null)      // null = Main
-  const areas = useStorageAreas(locationId, isAdmin)
-  useEffect(() => { setAreaId(null) }, [locationId])
+  const countingFor = useCommissaryCounting()     // commissary staff on a store iPad (step 3)
+  const areas = useStorageAreas(locationId, isAdmin, countingFor)
+  useEffect(() => { setAreaId(null) }, [locationId, countingFor])
   const debouncedSearch = useDebounce(search, 300)
 
   const [data,    setData]    = useState(null)
@@ -98,7 +100,7 @@ export default function InventoryDailyPage() {
     } finally {
       setLoading(false)
     }
-  }, [isAdmin, locationId, date, debouncedSearch, categoryId, vendorId, countedOnly, areaId])
+  }, [isAdmin, locationId, date, debouncedSearch, categoryId, vendorId, countedOnly, areaId, countingFor])   // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => { fetchDaily() }, [fetchDaily])
 
@@ -114,6 +116,7 @@ export default function InventoryDailyPage() {
 
   return (
     <div className="page">
+      <CommissaryCountingNotice />
       <div className="page-header">
         <div>
           <h1 className="page-title">Daily Inventory</h1>

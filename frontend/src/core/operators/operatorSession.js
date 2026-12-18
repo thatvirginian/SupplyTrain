@@ -5,6 +5,10 @@
 // after 15 idle minutes. When a signed action answers 428 operator_required,
 // the sign-in box opens; once someone signs in, the same call is sent again.
 // Closing the box without signing in fails the call with the server's message.
+// A 403 store_staff_required (commissary staff signed in on a store device trying
+// store work) opens the box the same way, with the server's message, so a store
+// person can switch in; the call is then sent again. The error carries
+// signInShown = true so a page does not open the box a second time.
 
 import axios from 'axios'
 
@@ -24,7 +28,7 @@ export function setToken(token) {
 }
 
 let memoryToken = null
-let opener = null           // set by OperatorProvider: () => Promise (resolves on sign-in)
+let opener = null           // set by OperatorProvider: (reason?) => Promise (resolves on sign-in)
 let installed = false
 
 export function setSignInOpener(fn) { opener = fn }
@@ -45,9 +49,13 @@ export function installOperatorInterceptors() {
   axios.interceptors.response.use(undefined, async error => {
     const res = error.response
     const config = error.config
-    if (res?.status === 428 && res.data?.code === 'operator_required' && config && !config._operatorRetry && opener) {
+    const code = res?.data?.code
+    const needsPerson = (res?.status === 428 && code === 'operator_required')
+                     || (res?.status === 403 && code === 'store_staff_required')
+    if (needsPerson && config && !config._operatorRetry && opener) {
+      error.signInShown = true
       try {
-        await opener()
+        await opener(code === 'store_staff_required' ? res.data.error : null)
       } catch {
         return Promise.reject(error)        // closed without signing in
       }

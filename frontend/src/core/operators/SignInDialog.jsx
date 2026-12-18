@@ -11,7 +11,7 @@ const PIN_LENGTH = 6
 
 const KEYS = ['1', '2', '3', '4', '5', '6', '7', '8', '9', 'clear', '0', 'back']
 
-export default function SignInDialog({ current, onSignedIn, onClose }) {
+export default function SignInDialog({ current, reason, onSignedIn, onClose }) {
   const [people,  setPeople]  = useState(null)
   const [toast,   setToast]   = useState(null)
   const [error,   setError]   = useState(null)
@@ -97,6 +97,7 @@ export default function SignInDialog({ current, onSignedIn, onClose }) {
           <button className="op-close" onClick={onClose} aria-label="Close">×</button>
         </div>
 
+        {reason && !person && <div className="op-error">{reason}</div>}
         {error && <div className="op-error">{error}</div>}
 
         {!person && (

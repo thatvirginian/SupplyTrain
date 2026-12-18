@@ -150,7 +150,7 @@ export default function ReceiveOrderPage() {
       await axios.put(`/api/purchase-order-items/${l.id}/receive`, { received_quantity: value, received_note: note || null })
     } catch (e) {
       setLine(l.id, before)
-      if (e.response?.data?.code === 'store_staff_required') { try { await openSignIn() } catch { /* closed */ } }
+      if (e.response?.data?.code === 'store_staff_required') { if (!e.signInShown) try { await openSignIn() } catch { /* closed */ } }
       setMsg({ kind: 'error', text: `${l.name}: ${apiError(e, 'not saved')}` })
     } finally { mark(l.id, false) }
   }
@@ -180,7 +180,7 @@ export default function ReceiveOrderPage() {
       if (missing.length) setMsg({ kind: 'warning', text: `Received. Usage can't count yet (no unit conversion): ${missing.join(', ')}.` })
       await load()
     } catch (e) {
-      if (e.response?.data?.code === 'store_staff_required') { try { await openSignIn() } catch { /* closed */ } }
+      if (e.response?.data?.code === 'store_staff_required') { if (!e.signInShown) try { await openSignIn() } catch { /* closed */ } }
       setMsg({ kind: 'error', text: apiError(e, 'Could not receive the order.') })
     } finally { setActing(false) }
   }

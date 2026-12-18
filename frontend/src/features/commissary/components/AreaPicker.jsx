@@ -7,7 +7,7 @@ import axios from 'axios'
 //   <AreaSelect>      pick ONE area (production run / inventory start), or "All areas" with allowAll
 //   <AreaMultiSelect> pick SEVERAL areas (Production Plan Comm Inv); Main by default
 
-export function useStorageAreas(locationId, isAdmin) {
+export function useStorageAreas(locationId, isAdmin, reloadKey = '') {
   const [areas, setAreas] = useState([])
   useEffect(() => {
     if (isAdmin && !locationId) { setAreas([]); return }
@@ -16,7 +16,7 @@ export function useStorageAreas(locationId, isAdmin) {
       .then(res => { if (alive) setAreas(res.data || []) })
       .catch(() => { if (alive) setAreas([]) })
     return () => { alive = false }
-  }, [locationId, isAdmin])
+  }, [locationId, isAdmin, reloadKey])
   return areas
 }
 

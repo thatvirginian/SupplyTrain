@@ -21,6 +21,7 @@ from zoneinfo import ZoneInfo
 from flask import Blueprint, jsonify, request, g
 from sqlalchemy import text
 
+from core.operators import inventory_location
 from core.auth import admin_required, staff_required, comm_required, _is_admin, _get_user_location
 from core.database import get_engine
 from core.units import load_conversion_map, base_factor
@@ -57,7 +58,8 @@ def list_storage_areas():
                 return jsonify({'error': 'location_id is required'}), 400
             inactive = request.args.get('include_inactive', 'false').lower() == 'true'
         else:
-            location_id = _get_user_location(conn)
+            # Own location; commissary staff on a store iPad get the commissary's areas (step 3)
+            location_id = inventory_location(conn)
             if not location_id:
                 return jsonify([])
             inactive = False

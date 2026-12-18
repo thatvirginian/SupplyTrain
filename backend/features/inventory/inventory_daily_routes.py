@@ -30,6 +30,7 @@ from flask import Blueprint, jsonify, request
 from sqlalchemy import text
 
 from core.auth import staff_required, _is_admin, _get_user_location
+from core.operators import inventory_location
 from core.database import get_engine
 from core.units import load_conversion_map, base_factor
 
@@ -84,7 +85,7 @@ def get_daily_inventory():
             if not location_id:
                 return jsonify({'error': 'Choose a location'}), 400
         else:
-            location_id = _get_user_location(conn)
+            location_id = inventory_location(conn)   # the commissary for its staff on a store iPad
             if not location_id:
                 return jsonify({'error': 'No location is linked to your account'}), 403
         location_id = str(location_id)

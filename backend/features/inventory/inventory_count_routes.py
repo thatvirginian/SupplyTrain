@@ -5,12 +5,14 @@
 # The storage rules (drafts, latest submitted wins, fallback on delete) live in
 # inventory_count_service.py; read its header first.
 #
-# Who (PIN sign-in, signing_plan.md Part B, Dec 18): at a COMMISSARY location the
-# person signed in by PIN on a shared login starts, saves (each line's entered_by),
-# submits and corrects; nobody signed in -> 428 and the sign-in box opens. Sign-offs
+# Who (PIN sign-in, signing_plan.md Part B + step 3, Dec 18): the person signed in
+# by PIN on a shared login starts, saves (each line's entered_by), submits and
+# corrects; nobody signed in -> 428 and the sign-in box opens. Sign-offs
 # inventory.start / inventory.submit / inventory.correct. Personal logins (admins)
-# sign as themselves. Store inventories still record the login until step 3
-# (_pin_applies is the one switch).
+# sign as themselves.
+# Commissary staff signed in on a STORE device work on the commissary's inventories
+# (inventory_location: list, open, start all use the commissary they are clocked in
+# at) and are refused the store's own (403 store_staff_required).
 #
 # Endpoints in this file:
 #   GET     /api/inventory-submissions                                                list_inventory_submissions
@@ -34,7 +36,10 @@ from core.database import get_engine
 from core.units import load_base_units, load_conversion_map, base_factor
 from features.commissary.storage_areas import resolve_area, AreaError
 from features.commissary.commissary_access import is_commissary_location
-from core.operators import signer_for, record_signoff, OperatorRequired, operator_required_response
+from core.operators import (
+    device_signer, inventory_location, record_signoff, OperatorRequired, operator_required_response,
+    StoreStaffRequired, store_staff_required_response,
+)
 from features.inventory.inventory_count_service import (
     supersede_line_pairs, insert_lines, replace_product_lines,
     sync_counts_from_entries, refresh_day_counts, adopt_day_counts,
@@ -65,7 +70,7 @@ def _load_submission_for_user(conn, submission_id):
     if not sub:
         raise AccessError('Inventory not found', 404)
     if not _is_admin():
-        user_location = _get_user_location(conn)
+        user_location = inventory_location(conn)   # the commissary for its staff on a store iPad
         if not user_location or str(user_location) != str(sub.location_id):
             raise AccessError('You do not have access to this inventory', 403)
     return sub
@@ -88,20 +93,15 @@ def _to_base(conn, product_id, unit_id, quantity):
 # Who did it
 # =============================================================================
 
-def _pin_applies(conn, location_id):
-    """PIN signing on inventories: commissary locations now (Part B); stores in step 3."""
-    return is_commissary_location(conn, location_id)
-
-
 def _who(conn, location_id):
     """
-    (name, signer) for inventory work at this location. Where PINs apply, the
-    person signed in on this device (raises OperatorRequired on a shared login with
-    nobody signed in); a personal login signs as itself. Elsewhere: the login, no signer.
+    (name, signer) for inventory work at this location: the person signed in on
+    this device (raises OperatorRequired on a shared login with nobody signed in);
+    a personal login signs as itself. Commissary staff signed in on a store device
+    may only work on the commissary's inventories (StoreStaffRequired otherwise).
     """
-    if not _pin_applies(conn, location_id):
-        return g.user.get('email'), None
-    signer = signer_for(conn, location_id)
+    store_work = not is_commissary_location(conn, location_id)
+    signer = device_signer(conn, location_id, store_work=store_work)
     return signer['name'], signer
 
 
@@ -123,7 +123,7 @@ def list_inventory_submissions():
     # Non-admins only ever see their own location, whatever they pass in.
     if not is_admin:
         with get_engine().connect() as conn:
-            location_id = _get_user_location(conn)
+            location_id = inventory_location(conn)
         if not location_id:
             return jsonify({'error': 'No location is linked to your account'}), 403
 
@@ -565,6 +565,8 @@ def correct_inventory_product(submission_id, product_id):
         raise
     except OperatorRequired:
         return operator_required_response()
+    except StoreStaffRequired as e:
+        return store_staff_required_response(e)
     except Exception as e:
         logger.error(f'correct_inventory_product: {e}')
         return jsonify({'error': str(e)}), 500
@@ -600,11 +602,11 @@ def create_inventory_submission():
                 if not location_id:
                     return jsonify({'error': 'Choose a location for this inventory'}), 400
             else:
-                location_id = _get_user_location(conn)
+                location_id = inventory_location(conn)
                 if not location_id:
                     return jsonify({'error': 'No location is linked to your account'}), 403
             location_id = str(location_id)
-            who, signer = _who(conn, location_id)      # nobody signed in at a commissary -> 428
+            who, signer = _who(conn, location_id)      # nobody signed in -> 428
 
             assigned = conn.execute(text("""
                 SELECT 1
@@ -655,6 +657,8 @@ def create_inventory_submission():
         return jsonify({'id': new_id}), 201
     except OperatorRequired:
         return operator_required_response()
+    except StoreStaffRequired as e:
+        return store_staff_required_response(e)
     except Exception as e:
         logger.error(f'create_inventory_submission: {e}')
         return jsonify({'error': str(e)}), 500
@@ -798,6 +802,8 @@ def save_inventory_entries(submission_id):
         raise
     except OperatorRequired:
         return operator_required_response()
+    except StoreStaffRequired as e:
+        return store_staff_required_response(e)
     except Exception as e:
         logger.error(f'save_inventory_entries: {e}')
         return jsonify({'error': str(e)}), 500
@@ -838,6 +844,8 @@ def submit_inventory(submission_id):
         return jsonify({'status': 'submitted', 'item_count': len(product_ids)})
     except OperatorRequired:
         return operator_required_response()
+    except StoreStaffRequired as e:
+        return store_staff_required_response(e)
     except AccessError:
         raise
     except Exception as e:
