@@ -136,3 +136,20 @@
   .oh-chips { flex-wrap: nowrap; overflow-x: auto; padding-bottom: 2px; }
   .oh-chip { min-height: 44px; }
 }
+
+/* ── Ship several picked orders (Incoming Orders, Dec 18) ─────────────────── */
+.oh-check { width: 44px; text-align: center; cursor: default; }
+.oh-check input, .oh-card-check input { width: 22px; height: 22px; cursor: pointer; accent-color: var(--primary, #2563eb); }
+.oh-table tbody tr.is-selected td { background: rgba(37, 99, 235, 0.07); }
+.oh-card-row { display: flex; align-items: stretch; gap: 0.5rem; }
+.oh-card-row .oh-card { flex: 1; min-width: 0; }
+.oh-card-check { flex: 0 0 44px; display: flex; align-items: center; justify-content: center; cursor: pointer; }
+.oh-card-row.is-selected .oh-card { border-color: #2563eb; background: rgba(37, 99, 235, 0.06); }
+.oh-shipbar {
+  position: sticky; bottom: 0.75rem; z-index: 20; margin-top: 0.9rem;
+  display: flex; align-items: center; gap: 0.75rem; padding: 0.7rem 0.9rem;
+  border: 1px solid #2563eb; border-radius: 12px; background: var(--bg-surface);
+  box-shadow: 0 6px 20px rgba(15, 23, 42, 0.14);
+}
+.oh-shipbar > span { flex: 1; }
+.oh-shipbar .btn { min-height: 44px; }

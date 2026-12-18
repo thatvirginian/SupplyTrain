@@ -42,7 +42,7 @@ export function useConfirm() {
         <div className="modal-header">
           <h2 className="modal-title" id="confirm-title" style={{ margin: 0 }}>{req.title || 'Please confirm'}</h2>
         </div>
-        <div className="modal-body"><p style={{ margin: 0 }}>{req.message}</p></div>
+        <div className="modal-body"><p style={{ margin: 0, whiteSpace: 'pre-line' }}>{req.message}</p></div>
         <div className="modal-footer">
           <button type="button" className="btn btn-secondary" style={{ minHeight: 44 }} onClick={() => answer(false)}>Cancel</button>
           <button type="button" ref={okRef} className={`btn ${req.danger ? 'btn-danger' : 'btn-primary'}`} style={{ minHeight: 44 }}

@@ -1,9 +1,11 @@
 import { useState, useEffect, useCallback, useMemo } from 'react'
-import { useNavigate, useSearchParams } from 'react-router-dom'
+import { useNavigate, useSearchParams, useLocation } from 'react-router-dom'
 import axios from 'axios'
 import { formatDateShort } from '../../../core/utils/dateUtils.js'
 import { useAuth } from '../../../core/auth/AuthContext.js'
-import { orderReasonLabel, orderStatusLabel, orderName, vendorNote, orderKindLabel } from '../orderConstants.js'
+import { orderReasonLabel, orderStatusLabel, orderName, vendorNote, orderKindLabel, LAST_INCOMING } from '../orderConstants.js'
+import { useOperator } from '../../../core/operators/OperatorContext.jsx'
+import { useConfirm } from '../../../core/components/useConfirm.jsx'
 import '../../../core/styles/shared-ui.css'
 import './PurchaseOrderHistoryPage.css'
 
@@ -20,6 +22,10 @@ import './PurchaseOrderHistoryPage.css'
 // removable chips. A table on wide screens, cards when narrow or upright.
 // Opened with no filters: today's orders by delivery date. Filters live in the
 // address so a link (e.g. from the commissary dashboard) opens the list filtered.
+// Incoming Orders, commissary staff and admins (Dec 18): picked commissary orders
+// get a checkbox; select the orders on one truck and "Ship N" ships them together
+// (POST /purchase-orders/ship, one PIN for all). The pick screen comes back here
+// (the last Incoming Orders address, filters kept: LAST_INCOMING).
 // =============================================================================
 
 const ymd = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
@@ -48,6 +54,9 @@ const statusName = (s) => s === 'fulfilled' ? 'Received' : (orderStatusLabel(s) 
 
 export default function PurchaseOrderHistoryPage({ scope }) {
   const navigate = useNavigate()
+  const location = useLocation()
+  const { shared, openSignIn } = useOperator()
+  const [confirmBox, ask] = useConfirm()
   const { isStoreUser, isCommUser, isAdmin } = useAuth()
   const [sp, setSp] = useSearchParams()
 
@@ -79,6 +88,9 @@ export default function PurchaseOrderHistoryPage({ scope }) {
   const [loading, setLoading] = useState(true)
   const [locations, setLocations] = useState([])
   const [vendors,   setVendors]   = useState([])
+  const [selected,  setSelected]  = useState(() => new Set())   // picked orders to ship together
+  const [shipping,  setShipping]  = useState(false)
+  const [msg,       setMsg]       = useState(null)
 
   // Search: wait for a pause in typing
   useEffect(() => { const t = setTimeout(() => setQ(qLive.trim()), 300); return () => clearTimeout(t) }, [qLive])
@@ -126,6 +138,58 @@ export default function PurchaseOrderHistoryPage({ scope }) {
   }, [dateField, dateFrom, dateTo, status, locationId, vendorId, isComm, orderType, q])   // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { setPage(1) }, [scope, status, locationId, vendorId, isComm, orderType, q, dateField, dateFrom, dateTo])
   useEffect(() => { fetchOrders() }, [fetchOrders])
+
+  // ── Ship several (Incoming Orders) ─────────────────────────────────────────
+  const canShip = scope === 'incoming' && (isAdmin || isCommUser)
+  const shippable = (o) => canShip && o.is_commissary && o.status === 'picked'
+  const anyShippable = orders.some(shippable)
+  // Keep only selections still on screen and still picked
+  useEffect(() => {
+    setSelected(prev => {
+      const ok = new Set(orders.filter(shippable).map(o => o.id))
+      const next = new Set([...prev].filter(id => ok.has(id)))
+      return next.size === prev.size ? prev : next
+    })
+  }, [orders])   // eslint-disable-line react-hooks/exhaustive-deps
+  // The pick screen returns to this list with the same filters
+  useEffect(() => {
+    if (scope === 'incoming') {
+      try { sessionStorage.setItem(LAST_INCOMING, location.pathname + location.search) } catch { /* private mode */ }
+    }
+  }, [scope, location.pathname, location.search])
+  const toggle = (id) => setSelected(prev => {
+    const next = new Set(prev)
+    next.has(id) ? next.delete(id) : next.add(id)
+    return next
+  })
+  const pickedOnScreen = orders.filter(shippable)
+  const allPicked = pickedOnScreen.length > 0 && pickedOnScreen.every(o => selected.has(o.id))
+  const toggleAll = () => setSelected(allPicked ? new Set() : new Set(pickedOnScreen.map(o => o.id)))
+  const shipSelected = async () => {
+    const chosen = orders.filter(o => selected.has(o.id))
+    if (!chosen.length) return
+    let who = null
+    if (shared) {
+      try { who = await openSignIn() } catch { return }     // whoever takes the truck out
+    }
+    const names = chosen.map(o => `${o.location_name} · ${orderName(o)}`)
+    if (!(await ask(`Ship ${chosen.length} order${chosen.length === 1 ? '' : 's'}${who?.name ? ` as ${who.name}` : ''}?\n\n${names.join('\n')}`,
+                    { title: 'Ship orders', confirmLabel: `Ship ${chosen.length}` }))) return
+    setShipping(true); setMsg(null)
+    try {
+      const res = await axios.post('/api/purchase-orders/ship', { ids: chosen.map(o => o.id) })
+      const { shipped = [], skipped = [], shipped_by } = res.data || {}
+      const skippedText = skipped.length
+        ? ` Not shipped: ${skipped.map(k => `#${k.id} (${k.reason})`).join(', ')}.` : ''
+      setMsg({ kind: skipped.length ? 'error' : 'success',
+               text: `Shipped ${shipped.length} order${shipped.length === 1 ? '' : 's'} by ${shipped_by || 'you'}.${skippedText}` })
+      setSelected(new Set())
+    } catch (e) {
+      const d = e.response?.data
+      const skippedText = d?.skipped?.length ? ` ${d.skipped.map(k => `#${k.id} (${k.reason})`).join(', ')}.` : ''
+      setMsg({ kind: 'error', text: `${d?.error || 'Not shipped.'}${skippedText}` })
+    } finally { setShipping(false); fetchOrders() }
+  }
 
   // ── Day bar ────────────────────────────────────────────────────────────────
   const oneDay = dateFrom && dateFrom === dateTo
@@ -269,6 +333,13 @@ export default function PurchaseOrderHistoryPage({ scope }) {
         </div>
       )}
 
+      {msg && (
+        <div className={`alert ${msg.kind === 'error' ? 'alert-error' : 'alert-success'}`} style={{ marginBottom: '0.75rem' }}>
+          <span>{msg.text}</span>
+          <button className="btn btn-ghost btn-sm" aria-label="Dismiss" onClick={() => setMsg(null)}>✕</button>
+        </div>
+      )}
+
       <div className="oh-chips">
         <button className={`oh-chip ${!status ? 'is-on' : ''}`} onClick={() => setStatus('')}>All <b>{allCount}</b></button>
         {statusList.map(s => (
@@ -299,6 +370,12 @@ export default function PurchaseOrderHistoryPage({ scope }) {
           <table className="oh-table">
             <thead>
               <tr>
+                {anyShippable && (
+                  <th scope="col" className="oh-check">
+                    <input type="checkbox" checked={allPicked} onChange={toggleAll}
+                      aria-label="Select all picked orders" title="Select all picked orders" />
+                  </th>
+                )}
                 <th scope="col" style={{ width: '12%' }}>Store</th>
                 <th scope="col" style={{ width: commView ? '41%' : '38%' }}>Order</th>
                 <th scope="col" style={{ width: '12%' }}>{dateField === 'delivery' ? 'Delivery' : 'Ordered'}</th>
@@ -310,7 +387,15 @@ export default function PurchaseOrderHistoryPage({ scope }) {
             </thead>
             <tbody>
               {orders.map(o => (
-                <tr key={o.id} onClick={() => open(o)}>
+                <tr key={o.id} onClick={() => open(o)} className={selected.has(o.id) ? 'is-selected' : ''}>
+                  {anyShippable && (
+                    <td className="oh-check" onClick={e => e.stopPropagation()}>
+                      {shippable(o) && (
+                        <input type="checkbox" checked={selected.has(o.id)} onChange={() => toggle(o.id)}
+                          aria-label={`Select ${o.location_name} ${orderName(o)} to ship`} />
+                      )}
+                    </td>
+                  )}
                   <td className="oh-store">{o.location_name}</td>
                   <td className="oh-c-order">
                     <span className="oh-oname">{orderName(o)}</span><span className="oh-ono">#{o.id}</span>
@@ -328,7 +413,16 @@ export default function PurchaseOrderHistoryPage({ scope }) {
 
           <div className="oh-cards">
             {orders.map(o => (
-              <button key={o.id} className="oh-card" onClick={() => open(o)}>
+              <div key={o.id} className={`oh-card-row ${selected.has(o.id) ? 'is-selected' : ''}`}>
+              {anyShippable && (
+                <label className="oh-card-check">
+                  {shippable(o) && (
+                    <input type="checkbox" checked={selected.has(o.id)} onChange={() => toggle(o.id)}
+                      aria-label={`Select ${o.location_name} ${orderName(o)} to ship`} />
+                  )}
+                </label>
+              )}
+              <button className="oh-card" onClick={() => open(o)}>
                 <span className="oh-card-main">
                   <span className="oh-card-l1">
                     <span className="oh-store">{o.location_name}</span>
@@ -349,10 +443,25 @@ export default function PurchaseOrderHistoryPage({ scope }) {
                 </span>
                 <span className="oh-card-go" aria-hidden="true">›</span>
               </button>
+              </div>
             ))}
           </div>
         </>
       )}
+
+      {selected.size > 0 && (
+        <div className="oh-shipbar" role="region" aria-label="Ship selected orders">
+          <span><b>{selected.size}</b> picked order{selected.size === 1 ? '' : 's'} selected</span>
+          {!allPicked && (
+            <button className="btn btn-ghost" onClick={toggleAll} disabled={shipping}>Select all {pickedOnScreen.length} picked</button>
+          )}
+          <button className="btn btn-ghost" onClick={() => setSelected(new Set())} disabled={shipping}>Clear</button>
+          <button className="btn btn-primary" onClick={shipSelected} disabled={shipping}>
+            {shipping ? 'Shipping…' : `Ship ${selected.size}${shared ? ' (PIN)' : ''}`}
+          </button>
+        </div>
+      )}
+      {confirmBox}
 
       {pages > 1 && (
         <div className="pagination">

@@ -32,6 +32,7 @@
 // =============================================================================
 import { useState, useEffect, useCallback } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
+import { LAST_INCOMING } from '../orderConstants.js'
 import axios from 'axios'
 import { NumericInput } from '../../../core/components/NumericInput.jsx'
 import { useConfirm } from '../../../core/components/useConfirm.jsx'
@@ -54,6 +55,14 @@ const timeOf   = (ts) => ts ? new Date(ts).toLocaleTimeString([], { hour: 'numer
 export default function PickOrderPage() {
   const { id }   = useParams()
   const navigate = useNavigate()
+  // Leaving the pick screen (Back, or after Mark shipped) goes to Incoming Orders,
+  // as last filtered, to choose the next pick or ship several. replace: Back from
+  // the list doesn't return to this pick screen.
+  const toOrders = () => {
+    let to = '/orders/incoming'
+    try { to = sessionStorage.getItem(LAST_INCOMING) || to } catch { /* private mode */ }
+    navigate(to, { replace: true })
+  }
   const { shared, openSignIn, operator: me } = useOperator()
 
   const [data,     setData]     = useState(null)
@@ -130,7 +139,7 @@ export default function PickOrderPage() {
     }
     if (!(await ask('Mark this order shipped?', { confirmLabel: 'Shipped' }))) return
     act('ship', () => axios.post(`/api/purchase-orders/${id}/ship`), null)
-      .then(ok => ok && navigate(`/orders/${id}`))
+      .then(ok => ok && toOrders())
   }
 
   // Mark one line: amount picked (null clears)
@@ -230,7 +239,7 @@ export default function PickOrderPage() {
 
   if (error) return (
     <div className="page"><div className="alert alert-error">{error}</div>
-      <button className="btn btn-secondary" onClick={() => navigate(`/orders/${id}`)}>← Back to order</button></div>
+      <button className="btn btn-secondary" onClick={toOrders}>← Incoming orders</button></div>
   )
   if (!data) return <div className="spinner">Loading…</div>
 
@@ -413,7 +422,7 @@ export default function PickOrderPage() {
     <div className="page pick-page">
       {confirmBox}
       <div className="pick-top">
-        <button className="btn btn-ghost pick-back" onClick={() => navigate(`/orders/${id}`)}>← Order</button>
+        <button className="btn btn-ghost pick-back" onClick={toOrders}>← Orders</button>
         <div className="pick-title">
           <h1>{orderName(order)}</h1>
           <span>

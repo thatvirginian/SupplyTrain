@@ -1473,6 +1473,73 @@ def ship_order(po_id):
         return jsonify({'error': str(e)}), 500
 
 
+@bp.route('/purchase-orders/ship', methods=['POST'])
+@comm_item_edit_required
+def ship_orders():
+    """
+    Ship several picked commissary orders at once (one truck), body {ids: [...]}.
+    Signed once by whoever is signed in by PIN (nobody on a shared login -> 428);
+    each order gets shipped_by = that name and its own purchase_order.ship sign-off
+    (note "truck of N"). Only orders that are picked commissary orders ship; any
+    other order in the list (shipped meanwhile, not finished, not a commissary
+    order) is left as it is and listed under "skipped" with the reason.
+    Nothing ships when none of them can (400).
+    """
+    if not _has_role(ADMIN, COMM_GM, COMMISSARY):
+        return jsonify({'error': 'Commissary access required'}), 403
+    body = request.get_json(silent=True) or {}
+    try:
+        ids = sorted({int(i) for i in (body.get('ids') or [])})
+    except (TypeError, ValueError):
+        return jsonify({'error': 'ids must be order numbers'}), 400
+    if not ids:
+        return jsonify({'error': 'Pick at least one order'}), 400
+    if len(ids) > 100:
+        return jsonify({'error': 'At most 100 orders at once'}), 400
+    try:
+        with get_engine().begin() as conn:
+            rows = conn.execute(text("""
+                SELECT id, status, is_commissary FROM purchase_orders
+                WHERE id = ANY(:ids) ORDER BY id FOR UPDATE
+            """), {'ids': ids}).fetchall()
+            found = {r.id: r for r in rows}
+            ship_ids, skipped = [], []
+            for i in ids:
+                r = found.get(i)
+                if not r:
+                    skipped.append({'id': i, 'reason': 'not found'})
+                elif not r.is_commissary:
+                    skipped.append({'id': i, 'reason': 'not a commissary order'})
+                elif r.status != 'picked':
+                    skipped.append({'id': i, 'reason': 'already shipped' if r.status in ('shipped', 'delivered', 'fulfilled')
+                                    else f'{r.status}, not picked'})
+                else:
+                    ship_ids.append(i)
+            if not ship_ids:
+                return jsonify({'error': 'None of these orders can ship (they must be picked)', 'skipped': skipped}), 400
+
+            signer = signer_for(conn, _get_user_location(conn))
+            conn.execute(text("""
+                UPDATE purchase_orders SET
+                    status     = 'shipped',
+                    shipped_at = NOW(),
+                    shipped_by = :by,
+                    updated_at = NOW()
+                WHERE id = ANY(:ids)
+            """), {'ids': ship_ids, 'by': signer['name']})
+            here = _get_user_location(conn)
+            for i in ship_ids:
+                release_all_claims(conn, i)
+                record_signoff(conn, signer, 'purchase_order.ship', 'purchase_order', i, here,
+                               note=f'from picked, truck of {len(ship_ids)}')
+        return jsonify({'status': 'ok', 'shipped': ship_ids, 'skipped': skipped, 'shipped_by': signer['name']})
+    except OperatorRequired:
+        return operator_required_response()
+    except Exception as e:
+        logger.error(f'ship_orders: {e}')
+        return jsonify({'error': str(e)}), 500
+
+
 @bp.route('/purchase-orders/<int:po_id>/deliver', methods=['POST'])
 @store_required
 def deliver_order(po_id):

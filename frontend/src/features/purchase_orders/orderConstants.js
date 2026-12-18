@@ -40,3 +40,7 @@ export const orderName = (o) => (o?.order_name || o?.sheet_name || o?.vendor_nam
 // Short kind badges (user, Dec 17): CM = commissary order, VNDR = outside vendor
 export const orderKindLabel = (o) => (o?.is_commissary ? 'CM' : 'VNDR')
 export const vendorNote = (o) => (o && !o.is_commissary && o.vendor_name ? `from ${o.vendor_name}` : '')
+
+// The last Incoming Orders address (filters kept), in sessionStorage: the pick
+// screen returns there when you leave it (Back, or after Mark shipped).
+export const LAST_INCOMING = 'st.lastIncomingOrders'
