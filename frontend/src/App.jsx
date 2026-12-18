@@ -9,6 +9,7 @@ import ToastMappingPage from './features/toast_mapping/pages/ToastMappingPage.js
 import RecipeListPage from './features/recipes/pages/RecipeListPage.jsx'
 import RecipeDetailPage from './features/recipes/pages/RecipeDetailPage.jsx'
 import PurchaseOrderHistoryPage from './features/purchase_orders/pages/PurchaseOrderHistoryPage.jsx'
+import IncomingOrdersPage from './features/purchase_orders/pages/IncomingOrdersPage.jsx'
 import PurchaseOrderDetailPage from './features/purchase_orders/pages/PurchaseOrderDetailPage.jsx'
 import PickOrderPage               from './features/purchase_orders/pages/PickOrderPage.jsx'
 import ReceiveOrderPage            from './features/purchase_orders/pages/ReceiveOrderPage.jsx'
@@ -181,7 +182,7 @@ function App() {
             {isCommUser && <>
               <Route path="production"                element={<ProductionHomePage />} />
               <Route path="orders/:id/pick"           element={<PickOrderPage />} />
-              <Route path="orders/incoming"           element={<PurchaseOrderHistoryPage key="incoming" scope="incoming" />} />
+              <Route path="orders/incoming"           element={<IncomingOrdersPage />} />
               <Route path="commissary-dashboard"      element={<CommissaryDashboardPage />} />
               <Route path="production/run/:runId"     element={<ProductionRunPage />} />
               <Route path="production-plan"           element={<ProductionPlanPage />} />

@@ -204,6 +204,10 @@ export default function Layout() {
             <NavItem to="/production"            label="Production"      icon="⚒" collapsed={collapsed} />
             <NavItem to="/production-plan"       label="Production Plan" icon="▤" collapsed={collapsed} />
             <NavItem to="/commissary-stock"      label="CM Stock"      icon="▥" collapsed={collapsed} />
+            {/* Admins: the commissary's order list (ship a truck there); staff get it below */}
+            {isAdmin && (
+              <NavItem to="/orders/incoming"     label="Incoming Orders" icon="◷" collapsed={collapsed} />
+            )}
             {/* Admins reach templates and Storage Areas under Admin → Templates / Setup */}
             {isCommGM && !isAdmin && (
               <NavItem to="/production-templates" label="Prod Templates" icon="⊠" collapsed={collapsed} />

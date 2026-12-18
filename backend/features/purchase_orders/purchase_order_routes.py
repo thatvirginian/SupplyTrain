@@ -114,7 +114,11 @@ def list_purchase_orders():
     - a login with both (the commissary's own login also has a store role, so it
       can order for itself): every commissary order, plus its own location's orders
       (?location_id then narrows within those)
-    ?scope=incoming   only commissary orders (the store orders the commissary fills)
+    ?scope=incoming   only commissary orders (the store orders the commissary fills),
+                      of ONE commissary (Dec 18): commissary staff = the commissary vendor linked
+                      to their location (vendors.commissary_location_id; none linked -> every
+                      commissary order, as before); admins = ?commissary_vendor_id (none -> all).
+                      The answer carries commissary_vendor_id = the one applied (or null).
     ?scope=ours       only the login's own location's orders (e.g. the commissary's PFG orders)
     ?q=               search: store, order (sheet) name, reference, reason, or #number
     Returns status_counts: per status for the same filters without the status one
@@ -145,15 +149,27 @@ def list_purchase_orders():
     offset       = (page - 1) * per_page
 
     own_location = None
+    cm_vendor_id = None                 # the commissary this incoming list is for
     with get_engine().connect() as conn:
         if not is_admin and (is_gm or is_store or scope == 'ours'):
             own_location = _get_user_location(conn)
+        if scope == 'incoming':
+            if is_admin:
+                cm_vendor_id = request.args.get('commissary_vendor_id', type=int)
+            else:
+                loc = own_location or _get_user_location(conn)
+                cm_vendor_id = conn.execute(text("""
+                    SELECT id FROM vendors WHERE is_commissary AND commissary_location_id = :loc
+                """), {'loc': str(loc)}).scalar() if loc else None
 
     filters = []
     params  = {'limit': per_page, 'offset': offset}
 
     if scope == 'incoming':
         filters.append('po.is_commissary = TRUE')
+        if cm_vendor_id:
+            filters.append('po.vendor_id = :cm_vendor_id')
+            params['cm_vendor_id'] = cm_vendor_id
     elif scope == 'ours':
         if not own_location and not is_admin:
             return jsonify({'error': 'This login is not linked to a location'}), 400
@@ -269,6 +285,7 @@ def list_purchase_orders():
         'pages':   max(1, (total + per_page - 1) // per_page),
         'orders':  [dict(r) for r in rows],
         'status_counts': status_counts,
+        'commissary_vendor_id': cm_vendor_id,
     })
 
 
@@ -1482,7 +1499,8 @@ def ship_orders():
     each order gets shipped_by = that name and its own purchase_order.ship sign-off
     (note "truck of N"). Only orders that are picked commissary orders ship; any
     other order in the list (shipped meanwhile, not finished, not a commissary
-    order) is left as it is and listed under "skipped" with the reason.
+    order) is left as it is and listed under "skipped" with the reason. One truck =
+    one commissary: orders to two commissary vendors are refused (400).
     Nothing ships when none of them can (400).
     """
     if not _has_role(ADMIN, COMM_GM, COMMISSARY):
@@ -1499,7 +1517,7 @@ def ship_orders():
     try:
         with get_engine().begin() as conn:
             rows = conn.execute(text("""
-                SELECT id, status, is_commissary FROM purchase_orders
+                SELECT id, status, is_commissary, vendor_id FROM purchase_orders
                 WHERE id = ANY(:ids) ORDER BY id FOR UPDATE
             """), {'ids': ids}).fetchall()
             found = {r.id: r for r in rows}
@@ -1517,6 +1535,9 @@ def ship_orders():
                     ship_ids.append(i)
             if not ship_ids:
                 return jsonify({'error': 'None of these orders can ship (they must be picked)', 'skipped': skipped}), 400
+            if len({found[i].vendor_id for i in ship_ids}) > 1:
+                return jsonify({'error': 'These orders are from more than one commissary. Ship one commissary\'s '
+                                         'orders at a time.'}), 400
 
             signer = signer_for(conn, _get_user_location(conn))
             conn.execute(text("""
