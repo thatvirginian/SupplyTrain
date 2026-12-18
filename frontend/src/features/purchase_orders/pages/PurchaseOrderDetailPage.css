@@ -278,3 +278,14 @@
 /* Order name header (order_names.py): STORE · name / details / note */
 .po-title { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 0.1rem; line-height: 1.25; }
 .po-title-ref { margin: 2px 0 0; font-size: 0.8rem; font-style: italic; color: var(--text-secondary); }
+
+/* Admin: Edit times pop-up */
+.po-times-open { margin-left: auto; }
+.modal.po-times { max-width: 560px; width: 95vw; }
+.po-times-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.75rem 1rem; }
+.po-times-grid label { display: flex; flex-direction: column; gap: 0.3rem; }
+.po-times-grid label > span { font-size: 0.68rem; font-weight: 600; letter-spacing: 0.03em; text-transform: uppercase; color: var(--text-muted); }
+.po-times-grid label.is-changed > span { color: #b45309; }
+.po-times-grid label.is-changed .input { border-color: #f59e0b; background: #fffbeb; }
+.po-times-grid .input { min-height: 44px; font-size: 0.9rem; width: 100%; box-sizing: border-box; }
+@media (max-width: 480px) { .po-times-grid { grid-template-columns: 1fr; } }

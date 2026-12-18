@@ -19,7 +19,7 @@ export const ORDER_STATUSES = [
   { value: 'picked',    label: 'Picked',    badge: 'badge-info' },
   { value: 'shipped',   label: 'Shipped',   badge: 'badge-info' },
   { value: 'delivered', label: 'Delivered', badge: 'badge-warning' },
-  { value: 'fulfilled', label: 'Fulfilled', badge: 'badge-success' },
+  { value: 'fulfilled', label: 'Received',  badge: 'badge-success' },   // the store signed it in (fulfilled_at)
   { value: 'cancelled', label: 'Cancelled', badge: 'badge-error' },
 ]
 export const orderStatusBadge = (s) => ORDER_STATUSES.find(x => x.value === s)?.badge || 'badge-neutral'

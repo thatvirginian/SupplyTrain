@@ -240,7 +240,7 @@ def list_purchase_orders():
             SELECT
                 po.id, po.location_id, po.order_date,
                 po.status, po.is_commissary,
-                po.created_by, po.submitted_at, po.received_at,
+                po.created_by, po.submitted_at, po.delivered_at,
                 po.created_at, po.notes,
                 po.order_type, po.reason, po.reference, po.expected_date,
                 v.id   AS vendor_id,
@@ -676,7 +676,7 @@ def get_purchase_order(po_id):
                 po.status, po.is_commissary, po.notes,
                 po.created_by, po.submitted_at,
                 po.shipped_at, po.shipped_by, po.picked_at,
-                po.fulfilled_at, po.fulfilled_by, po.received_at,
+                po.fulfilled_at, po.fulfilled_by,
                 po.delivered_at, po.delivered_by, po.receive_by, po.auto_received,
                 COALESCE(po.expected_date, po.order_date + 1) AS due_day,
                 (NOW() AT TIME ZONE :tz)::date AS today,
@@ -754,6 +754,113 @@ def get_purchase_order(po_id):
     return jsonify(result)
 
 
+
+# =============================================================================
+# Admin: correct an order's times (record keeping, demos)
+# =============================================================================
+# Every time the order has can be set by an admin: the Ordered and Delivery DATES,
+# and the Accepted / Picked / Shipped / Delivered / Received TIMES (Delivered =
+# delivered_at, when it arrived, what usage counts; Received = fulfilled_at, the
+# store's sign-off). A time can only be changed once it exists (nothing is
+# invented), and Received only once the order is received. Who did each step is
+# not changed.
+# No reason is asked (user, Dec 18); each change is logged in operator_signoffs
+# (action purchase_order.time_correction, note "field: old -> new"), so the
+# original is never lost. Moving Delivered on an order still in its change window
+# moves the window's end (receive_by) with it. Usage follows delivered_at.
+
+ADMIN_TIME_FIELDS = {          # field -> (kind, label)
+    'order_date':    ('date', 'Ordered'),
+    'expected_date': ('date', 'Delivery'),
+    'accepted_at':   ('time', 'Accepted'),
+    'picked_at':     ('time', 'Picked'),
+    'shipped_at':    ('time', 'Shipped'),
+    'delivered_at':  ('time', 'Delivered'),
+    'fulfilled_at':  ('time', 'Received'),
+}
+RECEIVED_ONLY = ('fulfilled_at',)
+
+
+@bp.route('/purchase-orders/<int:po_id>/times', methods=['PUT'])
+@admin_required
+def update_order_times(po_id):
+    """
+    Body: any of ADMIN_TIME_FIELDS. Dates as YYYY-MM-DD; times as ISO strings with
+    a time zone (the page sends UTC). Returns {changed: [field, ...]}.
+    """
+    from datetime import date as _date, datetime as _dt
+    data = request.get_json(force=True, silent=True) or {}
+    unknown = [k for k in data if k not in ADMIN_TIME_FIELDS]
+    if unknown:
+        return jsonify({'error': f"Can't change: {', '.join(unknown)}"}), 400
+    try:
+        with get_engine().begin() as conn:
+            po = conn.execute(text(f"""
+                SELECT id, status, location_id, {', '.join(ADMIN_TIME_FIELDS)}
+                FROM purchase_orders WHERE id = :id FOR UPDATE
+            """), {'id': po_id}).mappings().fetchone()
+            if not po:
+                return jsonify({'error': 'Order not found'}), 404
+
+            updates, notes = {}, []
+            for field, raw in data.items():
+                kind, label = ADMIN_TIME_FIELDS[field]
+                old = po[field]
+                if kind == 'date':
+                    if not raw:
+                        if field == 'order_date':
+                            return jsonify({'error': 'Ordered needs a date'}), 400
+                        new = None
+                    else:
+                        try:
+                            new = _date.fromisoformat(str(raw)[:10])
+                        except ValueError:
+                            return jsonify({'error': f'{label}: not a date'}), 400
+                    same = (str(old)[:10] if old else None) == (str(new) if new else None)
+                else:
+                    if old is None:
+                        return jsonify({'error': f'{label} has no time yet, so there is nothing to correct'}), 400
+                    if field in RECEIVED_ONLY and po['status'] != 'fulfilled':
+                        return jsonify({'error': f'{label} can only be corrected once the order is received'}), 400
+                    if not raw:
+                        return jsonify({'error': f'{label} needs a time'}), 400
+                    try:
+                        new = _dt.fromisoformat(str(raw).replace('Z', '+00:00'))
+                    except ValueError:
+                        return jsonify({'error': f'{label}: not a time'}), 400
+                    if new.tzinfo is None:
+                        return jsonify({'error': f'{label}: the time needs a time zone'}), 400
+                    old_dt = old if hasattr(old, 'tzinfo') else _dt.fromisoformat(str(old))
+                    same = abs((old_dt - new).total_seconds()) < 60      # minute precision on the page
+                if same:
+                    continue
+                updates[field] = new.isoformat() if new is not None else None
+                notes.append((field, f"{label}: {old if old is not None else '—'} -> {new if new is not None else '—'}"))
+
+            if not updates:
+                return jsonify({'changed': []})
+
+            sets = ', '.join(
+                f"{f} = CAST(:{f} AS {'date' if ADMIN_TIME_FIELDS[f][0] == 'date' else 'timestamptz'})"
+                for f in updates)
+            conn.execute(text(f"UPDATE purchase_orders SET {sets}, updated_at = NOW() WHERE id = :id"),
+                         {**updates, 'id': po_id})
+            if 'delivered_at' in updates and po['status'] == 'delivered':
+                conn.execute(text("UPDATE purchase_orders SET receive_by = :rb WHERE id = :id"),
+                             {'rb': receive_by_for(conn, po['location_id'], updates['delivered_at']), 'id': po_id})
+
+            signer = signer_for(conn, po['location_id'])
+            for field, note in notes:
+                record_signoff(conn, signer, 'purchase_order.time_correction', 'purchase_order', po_id,
+                               po['location_id'], note=note[:500])
+        return jsonify({'changed': [f for f, _ in notes]})
+    except OperatorRequired:
+        return operator_required_response()
+    except Exception as e:
+        logger.error(f'update_order_times: {e}')
+        return jsonify({'error': str(e)}), 500
+
+
 @bp.route('/purchase-orders/<int:po_id>', methods=['DELETE'])
 @admin_required
 def delete_purchase_order(po_id):
@@ -775,8 +882,7 @@ def delete_purchase_order(po_id):
 def update_purchase_order(po_id):
     """
     Update order status, notes, or expected_date.
-    received_at: admin only, on a fulfilled order (bookkeeping correction of
-    when the delivery arrived; usage uses this date).
+    Times are corrected with PUT /purchase-orders/<id>/times (admin).
     Fulfilling goes through POST /fulfill (it marks the lines received), not here.
     """
     data = request.get_json(force=True)
@@ -786,21 +892,7 @@ def update_purchase_order(po_id):
     try:
         with get_engine().begin() as conn:
             if 'received_at' in data:
-                if not _has_role(ADMIN):
-                    return jsonify({'error': 'Only an admin can change the received time'}), 403
-                po = conn.execute(text("SELECT status FROM purchase_orders WHERE id = :id"),
-                                  {'id': po_id}).fetchone()
-                if not po:
-                    return jsonify({'error': 'Order not found'}), 404
-                if po.status != 'fulfilled' or not data['received_at']:
-                    return jsonify({'error': 'The received time can only be set on a fulfilled order'}), 400
-                try:
-                    conn.execute(text("""
-                        UPDATE purchase_orders SET received_at = CAST(:at AS timestamptz), updated_at = NOW()
-                        WHERE id = :id
-                    """), {'id': po_id, 'at': data['received_at']})
-                except Exception:
-                    return jsonify({'error': 'Bad received time'}), 400
+                return jsonify({'error': 'Correct times with Edit times (PUT /purchase-orders/<id>/times)'}), 400
             if new_status in ('open', 'accepted'):
                 # Sent back: claims and completed sections go; line marks stay
                 clear_picking(conn, po_id)
@@ -818,7 +910,7 @@ def update_purchase_order(po_id):
                     conn.execute(text("""
                         UPDATE purchase_orders SET
                             delivered_at = NULL, delivered_by = NULL, receive_by = NULL,
-                            received_at = NULL, fulfilled_at = NULL, fulfilled_by = NULL,
+                            fulfilled_at = NULL, fulfilled_by = NULL,
                             auto_received = FALSE
                         WHERE id = :id
                     """), {'id': po_id})
@@ -1378,7 +1470,7 @@ def deliver_order(po_id):
     Commissary order dropped off at the store: shipped -> delivered.
     Signed by a commissary employee signed in by PIN on the store's device (an
     admin's own login may do it too). Every line that was sent must be checked
-    off first (PUT /purchase-order-items/<id>/drop, receiving_routes.py). received_at = now (the day usage counts it);
+    off first (PUT /purchase-order-items/<id>/drop, receiving_routes.py). delivered_at = now (the day usage counts it);
     receive_by = the store's cutoff today, or the end of the day. The driver's
     PIN session ends here, so nobody at the store works under the driver's name.
     """
@@ -1418,7 +1510,6 @@ def deliver_order(po_id):
                     status       = 'delivered',
                     delivered_at = NOW(),
                     delivered_by = :by,
-                    received_at  = NOW(),
                     receive_by   = :rb,
                     updated_at   = NOW()
                 WHERE id = :id
@@ -1449,7 +1540,8 @@ def fulfill_order(po_id):
     Every line not changed counts as received in full. Allowed while the order can
     be received (receiving.receivable): commissary orders delivered (or still
     shipped if the drop-off was never marked), outside-vendor orders from their
-    delivery day. received_at keeps the drop-off time when there is one.
+    delivery day. delivered_at (the arrival usage counts) keeps the drop-off time;
+    with no drop-off (outside vendor, driver never tapped) it becomes now, with no driver.
     Returns 'missing_base': lines kept without a base quantity (their unit
     has no conversion), which usage cannot count until fixed.
     """
@@ -1487,7 +1579,7 @@ def fulfill_order(po_id):
                     status       = 'fulfilled',
                     fulfilled_at = NOW(),
                     fulfilled_by = :by,
-                    received_at  = COALESCE(received_at, NOW()),
+                    delivered_at = COALESCE(delivered_at, NOW()),   -- arrival when nobody dropped it off
                     notes        = COALESCE(:notes, notes),
                     updated_at   = NOW()
                 WHERE id = :id

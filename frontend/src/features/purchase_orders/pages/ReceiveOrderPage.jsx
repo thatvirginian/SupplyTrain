@@ -195,7 +195,7 @@ export default function ReceiveOrderPage() {
     `#${data.id}`,
     vendorNote(data) || (driverMode ? null : `from ${data.vendor_name}`),
     data.reference,
-    data.delivered_at ? `delivered ${timeOf(data.delivered_at)} by ${data.delivered_by}`
+    data.delivered_at ? `delivered ${timeOf(data.delivered_at)}${data.delivered_by ? ' by ' + data.delivered_by : ''}`
       : data.shipped_at ? `shipped ${timeOf(data.shipped_at)}${data.shipped_by ? ' by ' + data.shipped_by : ''}` : null,
   ].filter(Boolean).join(' · ')
 

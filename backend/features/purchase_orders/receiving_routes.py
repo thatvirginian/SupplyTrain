@@ -52,7 +52,7 @@ def get_receiving(po_id):
                    COALESCE(po.expected_date, po.order_date + 1) AS due_day,
                    (NOW() AT TIME ZONE :tz)::date AS today,
                    po.shipped_at, po.shipped_by, po.delivered_at, po.delivered_by,
-                   po.receive_by, po.received_at, po.fulfilled_at, po.fulfilled_by, po.auto_received,
+                   po.receive_by, po.fulfilled_at, po.fulfilled_by, po.auto_received,
                    po.sheet_submission_id, po.sheet_template_id, v.name AS vendor_name, l.location_name,
                    po.reference, """ + order_name_sql('po') + """ AS order_name
             FROM purchase_orders po
@@ -118,7 +118,7 @@ def get_receiving(po_id):
     ok, why = receivable(po, None)
     result = {k: po[k] for k in ('id', 'status', 'is_commissary', 'order_type', 'order_date', 'expected_date',
                                  'due_day', 'shipped_at', 'shipped_by', 'delivered_at', 'delivered_by',
-                                 'receive_by', 'received_at', 'fulfilled_at', 'fulfilled_by', 'auto_received',
+                                 'receive_by', 'fulfilled_at', 'fulfilled_by', 'auto_received',
                                  'vendor_name', 'location_name', 'order_name', 'reference')}
     result.update({
         'sections': [s['name'] for s in sorted(sections.values(), key=lambda s: s['sort'])],

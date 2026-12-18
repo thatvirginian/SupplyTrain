@@ -243,7 +243,7 @@ def _load(args):
                    poi.order_unit_id,
                    po.id AS order_id, po.order_type, po.reason, po.reference,
                    v.name AS vendor_name,
-                   (COALESCE(po.received_at, poi.received_at) AT TIME ZONE :tz)::date AS received_day,
+                   (COALESCE(po.delivered_at, poi.received_at) AT TIME ZONE :tz)::date AS received_day,
                    po.expected_date
             FROM purchase_order_items poi
             JOIN purchase_orders po ON po.id = poi.purchase_order_id
@@ -254,9 +254,9 @@ def _load(args):
               -- unmarked ones too: every line counts as received unless changed
               AND (poi.received_status IN ('received', 'returned')
                    OR (po.status = 'delivered' AND poi.received_status IS NULL))
-              AND COALESCE(po.received_at, poi.received_at) IS NOT NULL
+              AND COALESCE(po.delivered_at, poi.received_at) IS NOT NULL
               AND po.status <> 'cancelled'
-              AND (COALESCE(po.received_at, poi.received_at) AT TIME ZONE :tz)::date
+              AND (COALESCE(po.delivered_at, poi.received_at) AT TIME ZONE :tz)::date
                   BETWEEN CAST(:look_from AS date) AND CAST(:to AS date) + 7
         """), params).mappings().all()
 

@@ -5,7 +5,7 @@
 #
 # Commissary orders
 #   shipped -> DELIVERED: a commissary employee, signed in by PIN on the store's
-#   device, marks it dropped off. received_at (the day usage counts it) = now.
+#   device, marks it dropped off. delivered_at (the day usage counts it) = now.
 #   receive_by = the store's commissary cutoff that day, or the end of the day
 #   when there is no cutoff or the drop-off came after it.
 #   Until receive_by the store (store staff, PIN) may change what arrived; every
@@ -42,18 +42,19 @@ def local_today_sql():
     return "(NOW() AT TIME ZONE :tz)::date"
 
 
-def receive_by_for(conn, location_id):
-    """Until when the store may change a commissary delivery dropped off now."""
+def receive_by_for(conn, location_id, at=None):
+    """Until when the store may change a commissary delivery dropped off at `at` (default now)."""
     return conn.execute(text("""
+        WITH t AS (SELECT COALESCE(CAST(:at AS timestamptz), NOW()) AS at)
         SELECT CASE
                  WHEN rs.commissary_cutoff IS NULL
-                   OR NOW() >= ((NOW() AT TIME ZONE :tz)::date + rs.commissary_cutoff) AT TIME ZONE :tz
-                 THEN ((NOW() AT TIME ZONE :tz)::date + 1)::timestamp AT TIME ZONE :tz
-                 ELSE ((NOW() AT TIME ZONE :tz)::date + rs.commissary_cutoff) AT TIME ZONE :tz
+                   OR t.at >= ((t.at AT TIME ZONE :tz)::date + rs.commissary_cutoff) AT TIME ZONE :tz
+                 THEN ((t.at AT TIME ZONE :tz)::date + 1)::timestamp AT TIME ZONE :tz
+                 ELSE ((t.at AT TIME ZONE :tz)::date + rs.commissary_cutoff) AT TIME ZONE :tz
                END AS receive_by
-        FROM (SELECT 1) one
+        FROM t
         LEFT JOIN location_receiving_settings rs ON rs.location_id = :loc
-    """), {'tz': STORE_TZ, 'loc': str(location_id)}).scalar()
+    """), {'tz': STORE_TZ, 'loc': str(location_id), 'at': at}).scalar()
 
 
 def finalize_due_orders(conn, location_id=None):
@@ -94,7 +95,7 @@ def finalize_due_orders(conn, location_id=None):
                 fulfilled_at  = due.done_at,
                 fulfilled_by  = 'auto',
                 auto_received = TRUE,
-                received_at   = COALESCE(po.received_at, due.arrived_at),
+                delivered_at  = COALESCE(po.delivered_at, due.arrived_at),
                 updated_at    = NOW()
             FROM due
             WHERE po.id = due.id

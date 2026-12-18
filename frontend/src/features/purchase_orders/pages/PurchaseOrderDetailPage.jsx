@@ -24,10 +24,96 @@ const toLocalInput = (ts) => {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`
 }
 
+// Admin: correct the order's dates and times (record keeping, demos). Only the
+// times the order already has; Received once it is received. Delivered = when it
+// arrived (what usage counts); Received = the store's sign-off. Each
+// change is logged on the server (old -> new); who did each step is not changed.
+const TIME_FIELDS = [
+  ['order_date',    'Ordered',   'date'],
+  ['expected_date', 'Delivery',  'date'],
+  ['accepted_at',   'Accepted',  'time'],
+  ['picked_at',     'Picked',    'time'],
+  ['shipped_at',    'Shipped',   'time'],
+  ['delivered_at',  'Delivered', 'time'],   // when it arrived (usage counts it)
+  ['fulfilled_at',  'Received',  'time'],   // the store signed it in
+]
+
+function EditTimesPanel({ order, onClose, onSaved }) {
+  const fields = TIME_FIELDS.filter(([f, , kind]) =>
+    (kind === 'date' || order[f]) && (f !== 'fulfilled_at' || order.status === 'fulfilled'))
+  const start = Object.fromEntries(fields.map(([f, , kind]) =>
+    [f, kind === 'date' ? toDateInputValue(order[f]) || '' : toLocalInput(order[f])]))
+  const [vals, setVals] = useState(start)
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState(null)
+  const changed = fields.filter(([f]) => vals[f] !== start[f])
+
+  // Steps out of order (a step before the one it follows) get a warning, not a block
+  const outOfOrder = () => {
+    const seq = fields.filter(([, , k]) => k === 'time').map(([f, label]) => [label, vals[f]]).filter(([, v]) => v)
+    const bad = []
+    for (let i = 1; i < seq.length; i++) if (seq[i][1] < seq[i - 1][1]) bad.push(`${seq[i][0]} is before ${seq[i - 1][0]}`)
+    const ordered = vals.order_date
+    if (ordered && seq.length && seq[0][1].slice(0, 10) < ordered) bad.push(`${seq[0][0]} is before the Ordered date`)
+    return bad
+  }
+
+  const save = async () => {
+    const bad = outOfOrder()
+    if (bad.length && !confirm(`These times are out of order:\n• ${bad.join('\n• ')}\n\nSave anyway?`)) return
+    setSaving(true); setError(null)
+    try {
+      const body = Object.fromEntries(changed.map(([f, , kind]) =>
+        [f, kind === 'date' ? (vals[f] || null) : new Date(vals[f]).toISOString()]))
+      await axios.put(`/api/purchase-orders/${order.id}/times`, body)
+      onSaved()
+    } catch (e) {
+      setError(apiError(e, 'Times not saved.'))
+      setSaving(false)
+    }
+  }
+
+  return (
+    <div className="modal-overlay" onClick={() => !saving && onClose()}>
+      <div className="modal po-times" role="dialog" aria-modal="true" aria-labelledby="po-times-title"
+        onClick={e => e.stopPropagation()}>
+        <div className="modal-header">
+          <div>
+            <h2 className="modal-title" id="po-times-title">Edit times</h2>
+            <p className="page-subtitle" style={{ margin: 0 }}>
+              {orderName(order)} · #{order.id}. Changes are logged; who did each step stays the same.
+            </p>
+          </div>
+          <button className="btn btn-ghost" aria-label="Close" onClick={onClose} disabled={saving}>✕</button>
+        </div>
+        <div className="modal-body">
+          <div className="po-times-grid">
+            {fields.map(([f, label, kind]) => (
+              <label key={f} className={vals[f] !== start[f] ? 'is-changed' : ''}>
+                <span>{label}</span>
+                <input className="input" type={kind === 'date' ? 'date' : 'datetime-local'} value={vals[f]}
+                  onChange={e => setVals(v => ({ ...v, [f]: e.target.value }))} />
+              </label>
+            ))}
+          </div>
+          {error && <div className="alert alert-error" style={{ marginTop: '0.75rem' }}>{error}</div>}
+        </div>
+        <div className="modal-footer">
+          <button className="btn btn-ghost" onClick={onClose} disabled={saving}>Cancel</button>
+          <button className="btn btn-primary" onClick={save} disabled={saving || !changed.length}>
+            {saving ? 'Saving…' : changed.length ? `Save ${changed.length} change${changed.length === 1 ? '' : 's'}` : 'Save'}
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
 export default function PurchaseOrderDetailPage() {
   const { id }   = useParams()
   const navigate = useNavigate()
   const { isAdmin, isManager, isComm, isCommGM, isCommUser, isStore, isGM } = useAuth()
+  const [editTimes, setEditTimes] = useState(false)
   const { shared: operatorShared, openSignIn } = useOperator()
 
   const [order,   setOrder]   = useState(null)
@@ -709,40 +795,21 @@ export default function PurchaseOrderDetailPage() {
             </div>
           )}
 
-          {order.received_at && (
-            <div style={{ display: 'flex', alignItems: 'center', gap: '0.3rem' }}>
-              <span style={{ color: 'var(--text-muted)', fontWeight: 600, fontSize: '0.65rem', textTransform: 'uppercase' }}>Received</span>
-              {isAdmin && isFulfilled ? (
-                <input className="input" type="datetime-local" title="Admin: correct when the delivery arrived"
-                  style={{ width: '190px', padding: '0.2rem 0.4rem', fontSize: '0.75rem' }}
-                  defaultValue={toLocalInput(order.received_at)}
-                  onBlur={async e => {
-                    if (!e.target.value || e.target.value === toLocalInput(order.received_at)) return
-                    try {
-                      await axios.put(`/api/purchase-orders/${id}`, { received_at: new Date(e.target.value).toISOString() })
-                      fetchOrder()
-                    } catch (err) {
-                      setActionMsg({ kind: 'error', text: apiError(err, 'Received time not saved.') })
-                    }
-                  }} />
-              ) : (
-                <span>{new Date(order.received_at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}</span>
-              )}
-            </div>
-          )}
-
           {order.delivered_at && (
             <div style={{ display: 'flex', alignItems: 'center', gap: '0.3rem' }}>
               <span style={{ color: 'var(--text-muted)', fontWeight: 600, fontSize: '0.65rem', textTransform: 'uppercase' }}>Delivered</span>
               <span>{new Date(order.delivered_at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}</span>
-              <span style={{ color: 'var(--text-muted)', fontSize: '0.7rem' }}>by {order.delivered_by}</span>
+              {/* Delivered = when it arrived (usage counts it). A driver name only when one signed the drop-off */}
+              {order.delivered_by
+                ? <span style={{ color: 'var(--text-muted)', fontSize: '0.7rem' }}>by {order.delivered_by}</span>
+                : order.is_commissary && <span style={{ color: 'var(--text-muted)', fontSize: '0.7rem' }}>no drop-off signed</span>}
             </div>
           )}
 
           {order.fulfilled_at && (
             <div style={{ display: 'flex', alignItems: 'center', gap: '0.3rem' }}>
-              <span style={{ color: 'var(--text-muted)', fontWeight: 600, fontSize: '0.65rem', textTransform: 'uppercase' }}>Fulfilled</span>
-              <span>{new Date(order.fulfilled_at).toLocaleDateString()}</span>
+              <span style={{ color: 'var(--text-muted)', fontWeight: 600, fontSize: '0.65rem', textTransform: 'uppercase' }}>Received</span>
+              <span>{new Date(order.fulfilled_at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}</span>
               <span style={{ color: 'var(--text-muted)', fontSize: '0.7rem' }}>by {order.fulfilled_by?.split('@')[0]}</span>
             </div>
           )}
@@ -755,7 +822,15 @@ export default function PurchaseOrderDetailPage() {
           )}
 
 
+          {isAdmin && !editTimes && (
+            <button className="btn btn-ghost btn-sm po-times-open" onClick={() => setEditTimes(true)}
+              title="Correct this order's dates and times">Edit times</button>
+          )}
         </div>
+        {isAdmin && editTimes && (
+          <EditTimesPanel order={order} onClose={() => setEditTimes(false)}
+            onSaved={() => { setEditTimes(false); fetchOrder() }} />
+        )}
       </div>
 
       {/* Line items */}
