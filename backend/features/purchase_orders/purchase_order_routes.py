@@ -342,7 +342,7 @@ def purchase_order_pdf(po_id):
                 poi.received_status,
                 poi.received_quantity,
                 poi.received_note,
-                poi.drop_temp_f, poi.returned_quantity, poi.return_reason,
+                poi.drop_temp_f, poi.drop_temp_max_f, poi.returned_quantity, poi.return_reason,
                 poi.edited_by,
                 poi.comm_section_id,
                 u.name  AS order_unit,
@@ -747,7 +747,7 @@ def get_purchase_order(po_id):
                 poi.received_status,
                 poi.received_quantity,
                 poi.received_note,
-                poi.drop_temp_f, poi.returned_quantity, poi.return_reason,
+                poi.drop_temp_f, poi.drop_temp_max_f, poi.returned_quantity, poi.return_reason,
                 poi.received_by,
                 poi.received_at,
                 poi.edited_by,
@@ -951,7 +951,7 @@ def update_purchase_order(po_id):
                     conn.execute(text("""
                         UPDATE purchase_order_items SET
                             dropped_at = NULL, dropped_by = NULL,
-                            drop_temp_f = NULL, returned_quantity = NULL, return_reason = NULL,
+                            drop_temp_f = NULL, drop_temp_max_f = NULL, returned_quantity = NULL, return_reason = NULL,
                             received_status = NULL, received_quantity = NULL, received_base_quantity = NULL,
                             received_note = NULL, received_by = NULL, received_at = NULL
                         WHERE purchase_order_id = :id

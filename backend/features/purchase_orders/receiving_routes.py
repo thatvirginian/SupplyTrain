@@ -86,7 +86,7 @@ def get_receiving(po_id):
                    u.name AS unit,
                    poi.received_status, poi.received_quantity, poi.received_note,
                    poi.received_by, poi.received_at, poi.dropped_at, poi.dropped_by,
-                   poi.drop_temp_f, poi.returned_quantity, poi.return_reason,
+                   poi.drop_temp_f, poi.drop_temp_max_f, poi.returned_quantity, poi.return_reason,
                    (SELECT p.temp_check_max_f FROM products p WHERE p.id = poi.product_id) AS temp_max,
                    COALESCE(sec.name, CASE WHEN :has_sheet THEN NULL ELSE cs.name END) AS section_name,
                    COALESCE(sec.sort, CASE WHEN :has_sheet THEN NULL ELSE cs.sort_order END) AS section_sort,
@@ -122,6 +122,7 @@ def get_receiving(po_id):
             'received_note': r['received_note'], 'received_by': r['received_by'], 'received_at': r['received_at'],
             'dropped_at': r['dropped_at'], 'dropped_by': r['dropped_by'],
             'temp_max': _num(r['temp_max']), 'drop_temp_f': _num(r['drop_temp_f']),
+            'drop_temp_max_f': _num(r['drop_temp_max_f']),
             'returned_quantity': _num(r['returned_quantity']), 'return_reason': r['return_reason'],
             'section': name,
             '_sort': (sort, r['item_sort'] if r['item_sort'] is not None else 10 ** 6,
@@ -212,7 +213,7 @@ def drop_line(item_id):
                 conn.execute(text("""
                     UPDATE purchase_order_items SET
                         dropped_at = NULL, dropped_by = NULL,
-                        drop_temp_f = NULL, returned_quantity = NULL, return_reason = NULL,
+                        drop_temp_f = NULL, drop_temp_max_f = NULL, returned_quantity = NULL, return_reason = NULL,
                         received_status = NULL, received_quantity = NULL, received_base_quantity = NULL,
                         received_note = NULL, received_by = NULL, received_at = NULL
                     WHERE id = :id
@@ -257,12 +258,13 @@ def drop_line(item_id):
                     dropped_at = NOW(), dropped_by = :by,
                     received_status = :status, received_quantity = :rq, received_base_quantity = :rbase,
                     received_note = :note,
-                    drop_temp_f = :temp, returned_quantity = :ret, return_reason = :reason,
+                    drop_temp_f = :temp, drop_temp_max_f = :tmax, returned_quantity = :ret, return_reason = :reason,
                     received_by = CASE WHEN :changed THEN :by ELSE NULL END,
                     received_at = CASE WHEN :changed THEN NOW() ELSE NULL END
                 WHERE id = :id
             """), {'id': item_id, 'by': signer['name'], 'status': status, 'rq': rq, 'rbase': rbase,
                    'note': note, 'changed': changed, 'temp': temp,
+                   'tmax': limit if temp is not None else None,      # the limit at the time, with the reading
                    'ret': returned if returned > 0 else None, 'reason': reason})
             what = 'all' if rq is None and status is None else f'dropped {rq:g}'
             if returned > 0:

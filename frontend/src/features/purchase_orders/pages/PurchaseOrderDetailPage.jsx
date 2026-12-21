@@ -120,7 +120,7 @@ function DropBadges({ item }) {
       </span>
     )}
     {item.drop_temp_f != null && (
-      <span className="order-edited-badge" title="Temperature at drop-off">{Number(item.drop_temp_f)}°F</span>
+      <span className="order-edited-badge" title={`Temperature at drop-off${item.drop_temp_max_f != null ? ` (limit ${Number(item.drop_temp_max_f)}°F then)` : ''}`}>{Number(item.drop_temp_f)}°F</span>
     )}
   </>
 }
