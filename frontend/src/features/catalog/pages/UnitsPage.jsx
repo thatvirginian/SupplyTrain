@@ -31,6 +31,7 @@ function UnitDialog({ unit, onClose, onSaved }) {
   const [form, setForm] = useState({
     name:      unit.name || '',
     display:   unit.display || '',
+    abbreviation: unit.abbreviation || '',
     unit_type: unit.unit_type || '',
     active:    unit.active ?? true,
   })
@@ -75,6 +76,12 @@ function UnitDialog({ unit, onClose, onSaved }) {
               <input className="input" value={form.display} onChange={set('display')}
                 maxLength={64} placeholder="e.g. Pound" />
             </div>
+          </div>
+          <div className="form-group">
+            <label className="form-label">Abbreviation (up to 4)</label>
+            <input className="input al-code" value={form.abbreviation} onChange={set('abbreviation')}
+              maxLength={4} placeholder="e.g. cont" style={{ maxWidth: 120 }} />
+            <p className="al-hint">Used where space is tight, like the order printout. Empty = the name, cut to 4 letters.</p>
           </div>
           <div className="form-group">
             <label className="form-label">Type *</label>
@@ -181,7 +188,7 @@ export default function UnitsPage() {
         <div className="table-wrap">
           <table>
             <thead>
-              <tr><th>Unit</th><th>Display name</th><th>Type</th><th>Used as</th><th></th></tr>
+              <tr><th>Unit</th><th>Display name</th><th>Abbr.</th><th>Type</th><th>Used as</th><th></th></tr>
             </thead>
             <tbody>
               {shown.map(u => (
@@ -191,6 +198,7 @@ export default function UnitsPage() {
                     {!u.active && <span className="al-badges"><span className="badge badge-neutral">inactive</span></span>}
                   </td>
                   <td>{u.display || '—'}</td>
+                  <td><span className="al-code">{u.abbreviation || '—'}</span></td>
                   <td><span className="badge badge-neutral">{typeLabel(u.unit_type)}</span></td>
                   <td className="al-sub">{usageText(u) || 'not used yet'}</td>
                   <td className="al-actions">

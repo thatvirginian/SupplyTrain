@@ -42,7 +42,7 @@ bp = Blueprint('unit_and_category_routes', __name__, url_prefix='/api')
 UNIT_TYPES = ('weight', 'volume', 'count', 'order')
 
 UNIT_COLUMNS = """
-    u.id, u.name, u.display, u.unit_type, u.active,
+    u.id, u.name, u.display, u.abbreviation, u.unit_type, u.active,
     (SELECT COUNT(*) FROM products p WHERE p.base_unit_id = u.id)                      AS base_product_count,
     (SELECT COUNT(*) FROM products p WHERE p.base_unit_id = u.id AND p.active = TRUE)  AS active_base_product_count,
     (SELECT COUNT(*) FROM products p WHERE p.inventory_unit_id = u.id)                 AS inventory_product_count,
@@ -76,7 +76,7 @@ def list_units():
     if request.args.get('include_inactive') != 'true':
         with get_engine().connect() as conn:
             rows = conn.execute(text("""
-                SELECT id, name, display, unit_type
+                SELECT id, name, display, abbreviation, unit_type
                 FROM units
                 WHERE is_global = TRUE AND active = TRUE
                 ORDER BY unit_type, name
@@ -99,7 +99,10 @@ def create_unit():
     data = request.get_json(force=True) or {}
     name      = _clean(data.get('name'))
     display   = _clean(data.get('display'))
+    abbr      = _clean(data.get('abbreviation'))
     unit_type = _clean(data.get('unit_type'))
+    if abbr and len(abbr) > 4:
+        return jsonify({'error': 'The abbreviation can be at most 4 characters'}), 400
     if not name:
         return jsonify({'error': 'Name is required'}), 400
     if len(name) > 32:
@@ -113,10 +116,10 @@ def create_unit():
             if _global_name_taken(conn, name):
                 return jsonify({'error': 'A unit with that name already exists (it may be turned off).'}), 409
             new_id = conn.execute(text("""
-                INSERT INTO units (name, display, unit_type, is_global, product_id, active)
-                VALUES (:name, :display, :unit_type, TRUE, NULL, TRUE)
+                INSERT INTO units (name, display, abbreviation, unit_type, is_global, product_id, active)
+                VALUES (:name, :display, :abbr, :unit_type, TRUE, NULL, TRUE)
                 RETURNING id
-            """), {'name': name, 'display': display, 'unit_type': unit_type}).scalar()
+            """), {'name': name, 'display': display, 'abbr': abbr, 'unit_type': unit_type}).scalar()
             unit = _fetch_unit(conn, new_id)
         return jsonify(unit), 201
     except IntegrityError:
@@ -129,7 +132,7 @@ def create_unit():
 @bp.route('/units/<int:unit_id>', methods=['PUT'])
 @admin_required
 def update_unit(unit_id):
-    """Update any of: name, display, unit_type, active (global units only)."""
+    """Update any of: name, display, abbreviation (≤ 4, printouts), unit_type, active (global units only)."""
     data = request.get_json(force=True) or {}
 
     sets, params = [], {'id': unit_id}
@@ -147,6 +150,12 @@ def update_unit(unit_id):
             return jsonify({'error': 'Display name can be at most 64 characters'}), 400
         sets.append('display = :display')
         params['display'] = display
+    if 'abbreviation' in data:
+        abbr = _clean(data.get('abbreviation'))
+        if abbr and len(abbr) > 4:
+            return jsonify({'error': 'The abbreviation can be at most 4 characters'}), 400
+        sets.append('abbreviation = :abbr')
+        params['abbr'] = abbr
     if 'unit_type' in data:
         if data.get('unit_type') not in UNIT_TYPES:
             return jsonify({'error': f'Type must be one of: {", ".join(UNIT_TYPES)}'}), 400

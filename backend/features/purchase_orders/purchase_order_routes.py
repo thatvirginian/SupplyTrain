@@ -292,7 +292,17 @@ def list_purchase_orders():
 @bp.route('/purchase-orders/<int:po_id>/pdf', methods=['GET'])
 @store_required
 def purchase_order_pdf(po_id):
-    """Generate a compact printable PDF of a purchase order with par data."""
+    """
+    Printable PDF of a purchase order.
+      Not shipped yet: the compact two-column sheet (Product, Unit, O/H, Par, Ord,
+      Status) as before.
+      Shipped / delivered / received (Dec 21, "record after delivery"): one wide
+      table that is the record of what happened — every step with who + when
+      (Ordered, Accepted, Picked, Shipped, Delivered, Received), the needed-by date,
+      notes / reference, a totals line, and per line Ordered / Picked / Rcvd, the
+      drop-off temperature with the limit at the time, Status (SHORT, N MISSING,
+      N BACK · REASON), who picked it and the line's note.
+    """
     import io
     import os
     from reportlab.lib.pagesizes import letter
@@ -303,6 +313,7 @@ def purchase_order_pdf(po_id):
     )
     from reportlab.lib.styles import ParagraphStyle
     from reportlab.platypus.frames import Frame
+    from xml.sax.saxutils import escape
     from reportlab.platypus import BaseDocTemplate, PageTemplate, KeepTogether
 
     with get_engine().connect() as conn:
@@ -313,6 +324,8 @@ def purchase_order_pdf(po_id):
                 po.created_by, po.submitted_at,
                 po.shipped_at, po.shipped_by,
                 po.fulfilled_at, po.fulfilled_by,
+                po.accepted_at, po.accepted_by, po.picked_at,
+                po.delivered_at, po.delivered_by, po.auto_received,
                 po.sheet_submission_id,
                 po.order_type, po.reason, po.reference,
                 """ + order_name_sql('po') + """ AS order_name,
@@ -343,9 +356,12 @@ def purchase_order_pdf(po_id):
                 poi.received_quantity,
                 poi.received_note,
                 poi.drop_temp_f, poi.drop_temp_max_f, poi.returned_quantity, poi.return_reason,
+                poi.picked_by, poi.dropped_at,
                 poi.edited_by,
                 poi.comm_section_id,
                 u.name  AS order_unit,
+                u.abbreviation  AS order_unit_abbr,
+                pu.abbreviation AS par_unit_abbr,
                 cs.name AS section_name,
                 cs.sort_order AS section_sort,
                 -- Par and on hand as the order was made (see the lookup below)
@@ -568,15 +584,178 @@ def purchase_order_pdf(po_id):
         ]))
         return t
 
+    # ── Record after delivery (shipped and later) ──────────────────────────────
+    record   = po['status'] in ('shipped', 'delivered', 'fulfilled')
+    comm     = bool(po['is_commissary'])
+    arrived  = po['status'] in ('delivered', 'fulfilled')
+    FULL_W   = PAGE_W - 2 * MARGIN
+    rec_name = sty('RN', fontSize=6.5, fontName='Times-Roman', textColor=DARK, leading=7.3)
+    rec_cell = sty('RC', fontSize=6.5, fontName='Times-Roman', textColor=DARK, leading=7.3)
+    rec_grey = sty('RG', fontSize=6,   fontName='Times-Roman', textColor=GREY, leading=7)
+    rec_red  = sty('RR', fontSize=6.5, fontName='Times-Bold',  textColor=RED,  leading=7.3)
+    rec_hdr  = sty('RH', fontSize=6,   fontName='Times-Bold',  textColor=DARK, leading=7)
+    rec_sec  = sty('RS', fontSize=7.5, fontName='Times-Bold',  textColor=WHITE, leading=8)
+
+    from zoneinfo import ZoneInfo
+    from datetime import datetime as _dt
+    ET = ZoneInfo('America/New_York')
+
+    def when(v, date_only=False):
+        if not v:
+            return ''
+        if not hasattr(v, 'hour'):
+            try:
+                v = _dt.fromisoformat(str(v))
+            except ValueError:
+                return str(v)[:16]
+        if date_only or (v.hour == 0 and v.minute == 0 and v.tzinfo is None):
+            return f"{v:%a %b} {v.day}"
+        if v.tzinfo is not None:
+            v = v.astimezone(ET)
+        return f"{v:%b} {v.day}, {v.hour % 12 or 12}:{v:%M} {'AM' if v.hour < 12 else 'PM'}"
+
+    who = lambda v: (v or '').split('@')[0]
+    q   = lambda v: '' if v is None else f"{float(v):g}"
+
+    def timeline():
+        """(label, when, who) for the header: every step of the order, once."""
+        steps = [('Ordered', when(po['submitted_at']) or when(po['order_date'], date_only=True), who(po['created_by']))]
+        if comm:
+            pickers = sorted({who(i['picked_by']) for i in items_raw if i['picked_by']})
+            steps += [('Accepted', when(po['accepted_at']), who(po['accepted_by'])),
+                      ('Picked',   when(po['picked_at']), ', '.join(pickers)),
+                      ('Shipped',  when(po['shipped_at']), who(po['shipped_by']))]
+        steps += [('Delivered', when(po['delivered_at']),
+                   who(po['delivered_by']) or ('no drop-off signed' if comm and po['delivered_at'] else '')),
+                  ('Received', when(po['fulfilled_at']),
+                   'automatically' if po['auto_received'] else who(po['fulfilled_by']))]
+        return steps
+
+    def rcvd_of(i):
+        """What arrived: the line's received amount, else all that was sent (once it arrived)."""
+        if not arrived:
+            return None
+        if i['received_status'] == 'returned':
+            return 0.0
+        if i['received_quantity'] is not None:
+            return float(i['received_quantity'])
+        return float(i['order_quantity'] or 0)
+
+    counted_rec = po['order_type'] != 'unscheduled'
+    # Status codes (3 letters to save room; the key prints under the tables, only the ones used)
+    CODES = {'missing': 'MIS', 'damaged': 'DMG', 'too_warm': 'OOT', 'wrong_item': 'WRG', 'quality': 'QLT'}
+    CODE_KEY = [('sht', 'SHT', 'short at the commissary'), ('missing', 'MIS', 'missing (not on the truck)'),
+                ('damaged', 'DMG', 'sent back, damaged'), ('too_warm', 'OOT', 'sent back, out of temp'),
+                ('wrong_item', 'WRG', 'sent back, wrong item'), ('quality', 'QLT', 'sent back, quality / expired'),
+                ('chg', 'CHG', 'changed at the store')]
+    used = set()
+
+    # Units on the printout: units.abbreviation (≤ 4, set on the Units page; Dec 21). Without
+    # one (e.g. a product's own unit): the usual short form, else the name's first 4 letters.
+    UNIT_ABBR = {'container': 'cont', 'containers': 'cont', 'quart': 'qt', 'quarts': 'qt', 'pint': 'pt',
+                 'gallon': 'gal', 'gallons': 'gal', 'pound': 'lb', 'pounds': 'lb', 'lbs': 'lb', 'ounce': 'oz',
+                 'ounces': 'oz', 'each': 'ea', 'case': 'cs', 'cases': 'cs', 'bottle': 'btl', 'bucket': 'bkt',
+                 'dozen': 'dz', 'sleeve': 'slv', 'package': 'pkg', 'pack': 'pk', 'bunch': 'bnch',
+                 'portion': 'port', 'piece': 'pc', 'pieces': 'pc', 'sheet': 'sht', 'liter': 'l', 'kilogram': 'kg',
+                 'gram': 'g', 'tray': 'tray', 'rack': 'rack', 'carton': 'ctn', 'box': 'box', 'bag': 'bag'}
+
+    def short_unit(u):
+        u = (u or '').strip()
+        if len(u) <= 4:
+            return u
+        return UNIT_ABBR.get(u.lower(), u[:4])
+    # Two columns per page, like the sheet before shipping (user Dec 21: trimmed version). Unit
+    # = its abbreviation; the line's note under its status; who picked is in the header's
+    # Picked line; the temperature limit is kept in the data (OOT marks over).
+    REC_HEADS = ['Product', 'Unit'] + (['O/H', 'Par'] if counted_rec else []) + ['Ord'] \
+        + (['Pick'] if comm else []) + ['Rcvd'] + (['Temp'] if comm else []) + ['Status']
+    REC_IN    = {'Unit': 0.30, 'O/H': 0.27, 'Par': 0.27, 'Ord': 0.27, 'Pick': 0.29, 'Rcvd': 0.30, 'Temp': 0.34, 'Status': 0.70}
+    fixed = sum(REC_IN[h] for h in REC_HEADS if h != 'Product') * inch
+    REC_W = [COL_W - fixed if h == 'Product' else REC_IN[h] * inch for h in REC_HEADS]
+
+    def record_row(i):
+        asked  = i['original_quantity'] if i['original_quantity'] is not None else i['order_quantity']
+        picked = i['order_quantity']
+        rc     = rcvd_of(i)
+        ret    = float(i['returned_quantity']) if i['returned_quantity'] is not None else 0
+        status = []
+        if i['is_short']:
+            # How many short: what the store asked minus what was picked
+            gap = (float(asked) - float(picked)) if asked is not None and picked is not None else 0
+            status.append(f"{gap:g} SHT" if gap > 0 else 'SHT')
+        if ret > 0:
+            status.append(f"{ret:g} {CODES.get(i['return_reason'], (i['return_reason'] or '?')[:3].upper())}")
+            used.add(i['return_reason'])
+        elif arrived and rc is not None and picked is not None and rc != float(picked):
+            status.append('CHG')
+            used.add('chg')
+        if i['is_short']:
+            used.add('sht')
+        temp_txt, temp_over = '', False
+        if i['drop_temp_f'] is not None and i['return_reason'] != 'missing':
+            t = float(i['drop_temp_f'])
+            mx = i['drop_temp_max_f']
+            temp_over = mx is not None and t > float(mx)
+            temp_txt = f"{t:g}°F"
+        unit = (i['par_unit_abbr'] if i['par_qty'] is not None else i['order_unit_abbr']) \
+            or short_unit((i['par_unit'] if i['par_qty'] is not None else i['order_unit']) or '')
+        note = i['received_note'] or ''
+        status_html = ' · '.join(status) + (
+            f"{'<br/>' if status else ''}<font name='Times-Roman' color='#666666' size='5.5'>{escape(note)}</font>" if note else '')
+        cells = {
+            'Product':   Paragraph(escape(i['product_name'] or ''), rec_name),
+            'Unit':      Paragraph(escape(unit), rec_grey),
+            'O/H':       Paragraph(q(i['on_hand_qty']), rec_grey),
+            'Par':       Paragraph(q(i['par_qty']), rec_grey),
+            'Ord':       Paragraph(q(asked), rec_cell),
+            'Pick':      Paragraph(q(picked), rec_red if i['is_short'] else rec_cell),
+            'Rcvd':      Paragraph('' if rc is None else f"{rc:g}",
+                                   rec_red if rc is not None and picked is not None and rc < float(picked) else rec_cell),
+            'Temp':      Paragraph(temp_txt, rec_red if temp_over else rec_cell),
+            'Status':    Paragraph(status_html, rec_red),
+        }
+        return [cells[h] for h in REC_HEADS]
+
+    def record_section_table(section):
+        rows = [[Paragraph(escape(section['name'] or ''), rec_sec)] + [''] * (len(REC_HEADS) - 1),
+                [Paragraph(h, rec_hdr) for h in REC_HEADS]]
+        rows += [record_row(i) for i in section['items']]
+        t = Table(rows, colWidths=REC_W, repeatRows=2)
+        t.setStyle(TableStyle([
+            ('BACKGROUND', (0, 0), (-1, 0), RED), ('SPAN', (0, 0), (-1, 0)),
+            ('BACKGROUND', (0, 1), (-1, 1), LGREY),
+            ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
+            ('LEFTPADDING', (0, 0), (-1, -1), 2), ('RIGHTPADDING', (0, 0), (-1, -1), 1.5),
+            ('TOPPADDING', (0, 0), (-1, -1), 1), ('BOTTOMPADDING', (0, 0), (-1, -1), 1.5),
+            *[('BACKGROUND', (0, r), (-1, r), LGREY if r % 2 == 1 else WHITE) for r in range(2, len(rows))],
+            ('LINEBELOW', (0, 1), (-1, -1), 0.25, DGREY),
+            ('BOX', (0, 0), (-1, -1), 0.5, DGREY),
+        ]))
+        return t
+
     story = []
-    for section in sections:
-        story.append(build_section_table(section))
-        story.append(Spacer(1, 4))
+    if record:
+        HDR_H = 0.58 * inch          # the record's header is filled; no empty band under it
+        # No summary at the top (user Dec 21: wasted space); the columns start under the header.
+        # The order's notes print at the end, with the code key.
+        for section in sections:
+            story.append(record_section_table(section))
+            story.append(Spacer(1, 5))
+        keys = [f"<b>{c}</b> {txt}" for k, c, txt in CODE_KEY if k in used]
+        key_sty = sty('KY', fontSize=6, fontName='Helvetica', textColor=GREY, leading=7.5)
+        if po['notes']:
+            story.append(Paragraph(f"<b>Order notes:</b> {escape(po['notes'])}", key_sty))
+        if keys:
+            story.append(Paragraph(' · '.join(keys), key_sty))
+    else:
+        for section in sections:
+            story.append(build_section_table(section))
+            story.append(Spacer(1, 4))
 
     # ── Canvas header ──────────────────────────────────────────────────────────
     logo_path   = os.path.join(os.path.dirname(__file__), '..', 'frontend', 'public', 'logo.png')
     order_date  = str(po['order_date'])[:10] if po['order_date'] else '—'
-    status_str  = po['status'].upper()
+    status_str  = {'fulfilled': 'RECEIVED'}.get(po['status'], po['status'].upper())
     due         = po['expected_date'] or po['order_date']
     if due and not hasattr(due, 'day'):
         from datetime import date as _date
@@ -609,39 +788,65 @@ def purchase_order_pdf(po_id):
 
         # The order name is the title (order_names.py):
         #   name  /  Store · Delivery <day> · #id · n items [· from <vendor>]  /  reference
-        meta_x  = PAGE_W - MARGIN - 2.2*inch
+        meta_x  = PAGE_W - MARGIN - (4.0 if record else 2.2)*inch
         room    = meta_x - x_title - 0.15*inch
         title   = po['order_name'] or ' · '.join(x for x in [po['location_name'], po['vendor_name']] if x)
-        size = 14
-        while size > 9 and canvas.stringWidth(title, 'Helvetica-Bold', size) > room:
+        size = 12          # (was 14; smaller per user Dec 21)
+        while size > 8 and canvas.stringWidth(title, 'Helvetica-Bold', size) > room:
             size -= 0.5
         while len(title) > 4 and canvas.stringWidth(title, 'Helvetica-Bold', size) > room:
             title = title[:-2].rstrip() + '…'
         canvas.setFillColor(DARK)
         canvas.setFont('Helvetica-Bold', size)
-        canvas.drawString(x_title, y_top - 0.26*inch, title)
+        y_t, y_s, y_r = 0.26, 0.42, 0.55
+        canvas.drawString(x_title, y_top - y_t*inch, title)
         canvas.setFont('Helvetica', 7.5)
         canvas.setFillColor(GREY)
-        canvas.drawString(x_title, y_top - 0.42*inch, ' · '.join(sub_parts))
+        canvas.drawString(x_title, y_top - y_s*inch, ' · '.join(sub_parts))
         if po['reference']:
             canvas.setFont('Helvetica-Oblique', 7.5)
             ref = po['reference']
             while len(ref) > 4 and canvas.stringWidth(ref, 'Helvetica-Oblique', 7.5) > room:
                 ref = ref[:-2].rstrip() + '…'
-            canvas.drawString(x_title, y_top - 0.55*inch, ref)
+            canvas.drawString(x_title, y_top - y_r*inch, ref)
 
-        # Right side meta
-        lines = [
-            ('Order Date', order_date),
-            ('Status',     status_str),
-            ('Created by', (po['created_by'] or '').split('@')[0]),
-        ]
-        if po['shipped_at']:
-            lines.append(('Shipped', f"{str(po['shipped_at'])[:10]} · {(po['shipped_by'] or '').split('@')[0]}"))
-        if po['fulfilled_at']:
-            lines.append(('Fulfilled', f"{str(po['fulfilled_at'])[:10]} · {(po['fulfilled_by'] or '').split('@')[0]}"))
-        if po['notes']:
-            lines.append(('Notes', po['notes']))
+        if record:
+            # The record: Status + every step (when · who) in two columns, using the
+            # header's right side; nothing repeated in the body.
+            steps = [('Status', status_str, '')] + timeline()
+            half  = (len(steps) + 1) // 2
+            col_w = 2.0*inch
+            for ci, chunk in enumerate((steps[:half], steps[half:])):
+                x = meta_x + ci * col_w
+                y = y_top - 0.13*inch
+                for label, val, by in chunk:
+                    canvas.setFont('Helvetica', 6.5)
+                    canvas.setFillColor(GREY)
+                    canvas.drawString(x, y, label)
+                    vx = x + 0.5*inch
+                    canvas.setFont('Helvetica-Bold', 6.5)
+                    canvas.setFillColor(DARK)
+                    v = val or '—'
+                    canvas.drawString(vx, y, v)
+                    if by:
+                        canvas.setFont('Helvetica', 6.5)
+                        canvas.setFillColor(GREY)
+                        bx = vx + canvas.stringWidth(v, 'Helvetica-Bold', 6.5)
+                        txt = f" · {by}"
+                        room_by = x + col_w - 0.08*inch - bx
+                        while len(txt) > 4 and canvas.stringWidth(txt, 'Helvetica', 6.5) > room_by:
+                            txt = txt[:-2].rstrip() + '…'
+                        canvas.drawString(bx, y, txt)
+                    y -= 0.115*inch
+            lines = []
+        else:
+            lines = [
+                ('Order Date', when(po['order_date'], date_only=True) or '—'),
+                ('Status',     status_str),
+                ('Created by', who(po['created_by'])),
+            ]
+            if po['notes']:
+                lines.append(('Notes', po['notes']))
 
         y = y_top - 0.15*inch
         for label, val in lines:
@@ -665,7 +870,10 @@ def purchase_order_pdf(po_id):
         topMargin=MARGIN,  bottomMargin=MARGIN)
 
     def first_frames():
-        body_h = PAGE_H - 2*MARGIN - HDR_H - 8
+        if record:   # columns start right under the header line
+            body_h = (PAGE_H - MARGIN * 0.6 - HDR_H - 3) - MARGIN
+        else:
+            body_h = PAGE_H - 2*MARGIN - HDR_H - 8
         return [
             Frame(MARGIN, MARGIN, COL_W, body_h,
                   leftPadding=0, rightPadding=0, topPadding=0, bottomPadding=0, id='left'),
