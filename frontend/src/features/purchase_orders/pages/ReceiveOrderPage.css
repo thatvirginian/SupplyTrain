@@ -169,3 +169,40 @@
   .rcv-row-note { width: auto; }
   .rcv-progress { width: 100%; align-items: stretch; }
 }
+
+/* ── Drop-off: temperatures and send-backs (Dec 21) ───────────────────────── */
+.rcv-row.is-open { flex-wrap: wrap; }
+.rcv-temp {
+  display: inline-flex; align-items: center; gap: 0.4rem; padding: 0.25rem 0.5rem;
+  border: 2px solid #2563eb; border-radius: 10px; background: rgba(37, 99, 235, 0.05);
+}
+.rcv-temp.is-empty { border-style: dashed; }
+.rcv-temp.is-warm  { border-color: #dc2626; background: rgba(220, 38, 38, 0.07); }
+.rcv-temp-label { font-size: 0.75rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: var(--text-secondary); }
+.rcv-temp-input {
+  width: 4.2rem; min-height: 44px; border: 1px solid var(--border); border-radius: 8px; text-align: center;
+  font-size: 1.15rem; font-weight: 700; font-family: inherit; background: var(--bg-surface);
+}
+.rcv-temp-max { font-size: 0.75rem; color: var(--text-muted); white-space: nowrap; }
+.rcv-row.is-warm { border-color: #dc2626; background: rgba(220, 38, 38, 0.04); }
+.rcv-warm-msg { font-size: 0.85rem; font-weight: 600; color: #b91c1c; }
+.rcv-back-all {
+  min-height: 48px; padding: 0 1.1rem; border: 0; border-radius: 10px; cursor: pointer;
+  background: #dc2626; color: #fff; font: inherit; font-weight: 700;
+}
+.rcv-back-all:disabled { opacity: 0.6; }
+.rcv-row.has-back { border-color: #d97706; }
+.rcv-back {
+  flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem;
+  padding: 0.55rem 0.7rem; border-radius: 10px; background: rgba(217, 119, 6, 0.08);
+}
+.rcv-back-label { font-size: 0.9rem; margin-right: 0.25rem; }
+.rcv-reasons { display: inline-flex; flex-wrap: wrap; gap: 0.4rem; }
+.rcv-reason {
+  min-height: 44px; padding: 0 0.85rem; border: 1px solid var(--border); border-radius: 999px;
+  background: var(--bg-surface); font: inherit; font-size: 0.9rem; cursor: pointer;
+}
+.rcv-reason.is-on { border-color: #d97706; background: #d97706; color: #fff; font-weight: 600; }
+.rcv-back .rcv-why { flex: 1 1 160px; min-height: 44px; }
+.rcv-go:disabled { opacity: 0.45; cursor: not-allowed; }
+.rcv-row-why.is-muted { color: var(--text-muted); }

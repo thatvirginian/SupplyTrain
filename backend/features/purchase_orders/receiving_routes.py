@@ -15,11 +15,20 @@
 # Endpoints:
 #   GET  /api/purchase-orders/<id>/receiving    get_receiving
 #   PUT  /api/purchase-order-items/<id>/drop    drop_line
-#        { quantity: number | null, note, undo: bool }
+#        { quantity: number | null, note, undo: bool, temp_f, return_reason }
 #        The commissary driver (PIN on the store's device, clocked in at a
 #        commissary) checks a line off at drop-off: null = all of it, 0 = none,
 #        other = the amount dropped off. undo = not checked again.
 #        Only while the order is shipped. Delivered needs every sent line checked.
+#        Dec 21 (receiving_plan.md):
+#        • Less than sent = NOT DROPPED OFF: returned_quantity = the rest,
+#          return_reason required: missing (not on the truck: short / picker
+#          error) or sent back on the truck (damaged | wrong_item | quality;
+#          too_warm comes from the temperature check). Not counted as delivered.
+#        • Temp-check items (products.temp_check_max_f set): temp_f (°F) required
+#          to drop any of it; above the limit it can't be dropped (400 too_warm):
+#          the driver sends it all back, "Too warm". Every line checked =
+#          every temperature taken, so Delivered needs nothing more.
 # =============================================================================
 
 from flask import Blueprint, jsonify, request, g
@@ -77,6 +86,8 @@ def get_receiving(po_id):
                    u.name AS unit,
                    poi.received_status, poi.received_quantity, poi.received_note,
                    poi.received_by, poi.received_at, poi.dropped_at, poi.dropped_by,
+                   poi.drop_temp_f, poi.returned_quantity, poi.return_reason,
+                   (SELECT p.temp_check_max_f FROM products p WHERE p.id = poi.product_id) AS temp_max,
                    COALESCE(sec.name, CASE WHEN :has_sheet THEN NULL ELSE cs.name END) AS section_name,
                    COALESCE(sec.sort, CASE WHEN :has_sheet THEN NULL ELSE cs.sort_order END) AS section_sort,
                    sec.item_sort, tpl.tpl_sort
@@ -110,6 +121,8 @@ def get_receiving(po_id):
             'received_quantity': float(r['received_quantity']) if r['received_quantity'] is not None else None,
             'received_note': r['received_note'], 'received_by': r['received_by'], 'received_at': r['received_at'],
             'dropped_at': r['dropped_at'], 'dropped_by': r['dropped_by'],
+            'temp_max': _num(r['temp_max']), 'drop_temp_f': _num(r['drop_temp_f']),
+            'returned_quantity': _num(r['returned_quantity']), 'return_reason': r['return_reason'],
             'section': name,
             '_sort': (sort, r['item_sort'] if r['item_sort'] is not None else 10 ** 6,
                       r['tpl_sort'] if r['tpl_sort'] is not None else 10 ** 12, (r['product_name'] or '').lower()),
@@ -130,6 +143,21 @@ def get_receiving(po_id):
     return jsonify(result)
 
 
+RETURN_REASONS = {'missing': 'Missing', 'damaged': 'Damaged', 'too_warm': 'Too warm',
+                  'wrong_item': 'Wrong item', 'quality': 'Quality / expired'}
+
+
+def not_dropped_text(qty, reason):
+    """'1 missing' / 'sent back 1 (Damaged)' (sign-offs; the PDF has its own short form)."""
+    if reason == 'missing':
+        return f'{qty:g} missing'
+    return f'sent back {qty:g} ({RETURN_REASONS.get(reason, reason)})'
+
+
+def _num(v):
+    return float(v) if v is not None else None
+
+
 @bp.route('/purchase-order-items/<int:item_id>/drop', methods=['PUT'])
 @store_required
 def drop_line(item_id):
@@ -137,6 +165,19 @@ def drop_line(item_id):
     data = request.get_json(force=True, silent=True) or {}
     undo = bool(data.get('undo'))
     note = (data.get('note') or '').strip() or None
+    reason = (data.get('return_reason') or '').strip() or None
+    if reason and reason not in RETURN_REASONS:
+        return jsonify({'error': 'Pick why it isn\'t dropped off: ' + ', '.join(RETURN_REASONS.values())}), 400
+    temp = data.get('temp_f')
+    if temp in ('', None):
+        temp = None
+    elif not undo:
+        try:
+            temp = float(temp)
+        except (TypeError, ValueError):
+            return jsonify({'error': 'The temperature must be a number (°F)'}), 400
+        if not -60 <= temp <= 120:
+            return jsonify({'error': 'That temperature looks wrong (°F, between -60 and 120)'}), 400
     qty = data.get('quantity')
     if qty is not None and not undo:
         try:
@@ -149,7 +190,9 @@ def drop_line(item_id):
         with get_engine().begin() as conn:
             po = order_for_receiving(conn, item_id=item_id, lock=True)
             line = conn.execute(text("""
-                SELECT order_quantity, base_quantity FROM purchase_order_items WHERE id = :id
+                SELECT poi.order_quantity, poi.base_quantity, poi.product_name,
+                       (SELECT p.temp_check_max_f FROM products p WHERE p.id = poi.product_id) AS temp_max
+                FROM purchase_order_items poi WHERE poi.id = :id
             """), {'id': item_id}).fetchone()
             if not po or not line:
                 return jsonify({'error': 'Item not found'}), 404
@@ -169,6 +212,7 @@ def drop_line(item_id):
                 conn.execute(text("""
                     UPDATE purchase_order_items SET
                         dropped_at = NULL, dropped_by = NULL,
+                        drop_temp_f = NULL, returned_quantity = NULL, return_reason = NULL,
                         received_status = NULL, received_quantity = NULL, received_base_quantity = NULL,
                         received_note = NULL, received_by = NULL, received_at = NULL
                     WHERE id = :id
@@ -176,6 +220,26 @@ def drop_line(item_id):
                 record_signoff(conn, signer, 'purchase_order.drop_undo', 'purchase_order', po['id'],
                                po['location_id'], line_id=item_id)
                 return jsonify({'status': 'ok', 'dropped': False})
+
+            dropped = sent if qty is None else qty
+            if dropped > sent:
+                return jsonify({'error': f'Only {sent:g} were sent. Drop at most that.'}), 400
+            returned = sent - dropped
+            # Temperature: required to drop any of a temp-check item; too warm = all goes back
+            limit = _num(line.temp_max)
+            if limit is not None and dropped > 0:
+                if temp is None:
+                    return jsonify({'error': f'Take the temperature of {line.product_name} first (°F, '
+                                             f'{limit:g}° or colder).', 'code': 'temp_required'}), 400
+                if temp > limit:
+                    return jsonify({'error': f'{line.product_name} is {temp:g}°F, above its {limit:g}°F limit. '
+                                             'It can\'t be dropped: send it all back as Too warm.',
+                                    'code': 'too_warm', 'temp_max': limit}), 400
+            if returned > 0 and not reason:
+                return jsonify({'error': 'Pick why the rest isn\'t dropped off (missing, or sent back and why).',
+                                'code': 'reason_required'}), 400
+            if returned == 0:
+                reason = None
 
             if qty is None or qty == sent:
                 status, rq, rbase = None, None, None             # all of it
@@ -193,16 +257,23 @@ def drop_line(item_id):
                     dropped_at = NOW(), dropped_by = :by,
                     received_status = :status, received_quantity = :rq, received_base_quantity = :rbase,
                     received_note = :note,
+                    drop_temp_f = :temp, returned_quantity = :ret, return_reason = :reason,
                     received_by = CASE WHEN :changed THEN :by ELSE NULL END,
                     received_at = CASE WHEN :changed THEN NOW() ELSE NULL END
                 WHERE id = :id
             """), {'id': item_id, 'by': signer['name'], 'status': status, 'rq': rq, 'rbase': rbase,
-                   'note': note, 'changed': changed})
+                   'note': note, 'changed': changed, 'temp': temp,
+                   'ret': returned if returned > 0 else None, 'reason': reason})
+            what = 'all' if rq is None and status is None else f'dropped {rq:g}'
+            if returned > 0:
+                what += ', ' + not_dropped_text(returned, reason)
+            if temp is not None:
+                what += f', {temp:g}°F'
             record_signoff(conn, signer, 'purchase_order.drop_line', 'purchase_order', po['id'],
-                           po['location_id'], line_id=item_id,
-                           note='all' if rq is None and status is None else f'dropped {rq}')
+                           po['location_id'], line_id=item_id, note=what)
         return jsonify({'status': 'ok', 'dropped': True, 'dropped_by': signer['name'],
-                        'received_status': status, 'received_quantity': rq})
+                        'received_status': status, 'received_quantity': rq, 'drop_temp_f': temp,
+                        'returned_quantity': returned if returned > 0 else None, 'return_reason': reason})
     except OperatorRequired:
         return operator_required_response()
     except Exception as e:

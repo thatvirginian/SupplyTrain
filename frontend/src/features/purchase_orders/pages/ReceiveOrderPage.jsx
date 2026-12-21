@@ -18,9 +18,13 @@ import './ReceiveOrderPage.css'
 //     commissary sections. Sections are a rail on the left in landscape, tabs
 //     across the top when the screen is narrow / upright.
 //   • DRIVER (commissary order, shipped, signed in under "Commissary staff"):
-//     checks off every line: ✓ Dropped = all of it, − / + first for less (with a
-//     why). Delivered unlocks when every sent line is checked; the driver is
-//     signed out after.
+//     checks off every line: ✓ Dropped = all of it, − / + first for less. Less =
+//     the rest isn't dropped off: pick why — Missing (not on the truck: short /
+//     picker error) or sent back (Damaged, Wrong item, Quality / expired); it
+//     doesn't count as delivered. Temp-check items (a max
+//     °F on the product) need a temperature first; above the limit the only way
+//     is "Send all back · Too warm" (Dec 21). Delivered unlocks when every sent
+//     line is checked; the driver is signed out after.
 //   • STORE, order on its way: lines read-only; "Receive whole order" if the
 //     driver left without tapping Delivered. The driver gets here from the order
 //     page's "Start drop-off (driver)" (one way in: PIN first, then this screen).
@@ -43,6 +47,14 @@ const untilOf  = (ts) => {
 // What arrived on a line: null = all of it
 const gotOf = (l) => l.received_status === 'returned' ? 0 : (l.received_quantity ?? l.sent)
 const isChanged = (l) => l.received_status === 'returned' || (l.received_quantity !== null && l.received_quantity !== l.sent)
+// Not dropped off at drop-off (Dec 21): missing, or sent back and why. Too warm
+// is not a button: the temperature check sets it.
+const REASONS = [['missing', 'Missing'], ['damaged', 'Damaged'], ['wrong_item', 'Wrong item'], ['quality', 'Quality / expired']]
+const reasonName = (r) => r === 'too_warm' ? 'Too warm' : (REASONS.find(([k]) => k === r) || [null, r])[1]
+const backText = (l) => !l.returned_quantity ? ''
+  : l.return_reason === 'missing' ? `${fmt(l.returned_quantity)} missing`
+  : `${fmt(l.returned_quantity)} sent back · ${reasonName(l.return_reason)}`
+const tempText = (l) => l.drop_temp_f != null ? `${fmt(l.drop_temp_f)}°F` : ''
 
 function Stepper({ value, onChange, label }) {
   const n = Number(value) || 0
@@ -67,7 +79,9 @@ export default function ReceiveOrderPage() {
   const [msg,     setMsg]     = useState(null)        // { kind, text }
   const [section, setSection] = useState(null)
   const [draft,   setDraft]   = useState({})          // line id → amount typed (driver)
-  const [why,     setWhy]     = useState({})          // line id → reason typed
+  const [why,     setWhy]     = useState({})          // line id → reason typed (store) / note (driver)
+  const [reason,  setReason]  = useState({})          // line id → send-back reason (driver)
+  const [temps,   setTemps]   = useState({})          // line id → °F typed (driver)
   const [editing, setEditing] = useState(null)        // store: line id open in Change
   const [busy,    setBusy]    = useState(new Set())
   const [acting,  setActing]  = useState(false)
@@ -119,19 +133,29 @@ export default function ReceiveOrderPage() {
   const mark = (lid, on) => setBusy(b => { const n = new Set(b); on ? n.add(lid) : n.delete(lid); return n })
 
   // ── Driver: check a line off ───────────────────────────────────────────────
-  const drop = async (l, undo = false) => {
+  const drop = async (l, undo = false, allBack = null) => {
     const typed = draft[l.id]
-    const qty = undo ? null : (typed === undefined || typed === '' || Number(typed) === l.sent ? null : Number(typed))
+    const qty = undo ? null : allBack ? 0
+      : (typed === undefined || typed === '' || Number(typed) === l.sent ? null : Number(typed))
     const note = undo ? null : (why[l.id] || null)
+    const back = undo ? 0 : l.sent - (qty ?? l.sent)
+    const rsn = undo || back <= 0 ? null : (allBack || reason[l.id] || null)
+    const temp = undo || temps[l.id] === undefined || temps[l.id] === '' ? null : Number(temps[l.id])
     const before = { ...l }
     setLine(l.id, undo
-      ? { dropped_at: null, dropped_by: null, received_status: null, received_quantity: null, received_note: null }
+      ? { dropped_at: null, dropped_by: null, received_status: null, received_quantity: null, received_note: null,
+          drop_temp_f: null, returned_quantity: null, return_reason: null }
       : { dropped_at: new Date().toISOString(), dropped_by: me?.name,
-          received_status: qty === 0 ? 'returned' : null, received_quantity: qty, received_note: note })
+          received_status: qty === 0 ? 'returned' : null, received_quantity: qty, received_note: note,
+          drop_temp_f: temp, returned_quantity: back > 0 ? back : null, return_reason: rsn })
     mark(l.id, true)
     try {
-      await axios.put(`/api/purchase-order-items/${l.id}/drop`, undo ? { undo: true } : { quantity: qty, note })
-      if (!undo) { setDraft(d => { const n = { ...d }; delete n[l.id]; return n }) }
+      await axios.put(`/api/purchase-order-items/${l.id}/drop`, undo ? { undo: true }
+        : { quantity: qty, note, temp_f: temp, return_reason: rsn })
+      if (!undo) {
+        const clear = (d) => { const n = { ...d }; delete n[l.id]; return n }
+        setDraft(clear); setReason(clear)
+      }
     } catch (e) {
       setLine(l.id, before)
       setMsg({ kind: 'error', text: `${l.name}: ${apiError(e, 'not saved')}` })
@@ -203,28 +227,73 @@ export default function ReceiveOrderPage() {
   const driverRow = (l) => {
     if (l.dropped_at) {
       const short = isChanged(l)
+      const noteText = [tempText(l), short ? (backText(l) || l.received_note || (gotOf(l) === 0 ? 'none dropped' : 'less than sent')) : 'all of it',
+                        short && backText(l) && l.received_note ? l.received_note : null].filter(Boolean).join(' · ')
       return (
         <div key={l.id} className={`rcv-row is-done ${short ? 'is-short' : ''}`}>
           <span className="rcv-mark">{short ? '!' : '✓'}</span>
           <span className="rcv-row-name">{l.name}</span>
           <span className="rcv-row-qty">{short ? `${fmt(gotOf(l))} of ${fmt(l.sent)}` : fmt(l.sent)} {l.unit}</span>
-          <span className="rcv-row-note">{short ? (l.received_note || (gotOf(l) === 0 ? 'none dropped' : 'less than sent')) : 'all of it'}</span>
+          <span className="rcv-row-note">{noteText}</span>
           <button className="rcv-undo" disabled={busy.has(l.id)} onClick={() => drop(l, true)}>Undo</button>
         </div>
       )
     }
     const value = draft[l.id] ?? fmt(l.sent)
-    const less = value !== '' && Number(value) !== l.sent
+    const n = value === '' ? l.sent : Number(value)
+    const back = Math.max(0, +(l.sent - n).toFixed(4))
+    const over = n > l.sent
+    const needsTemp = l.temp_max != null
+    const t = temps[l.id] ?? ''
+    const tooWarm = needsTemp && t !== '' && Number(t) > l.temp_max
+    const rsn = reason[l.id]
+    const missing = (needsTemp && n > 0 && t === '') ? 'temp' : (back > 0 && !rsn) ? 'reason' : null
     return (
-      <div key={l.id} className="rcv-row is-open">
+      <div key={l.id} className={`rcv-row is-open ${tooWarm ? 'is-warm' : ''} ${back > 0 ? 'has-back' : ''}`}>
         <span className="rcv-row-main">
           <span className="rcv-row-title">{l.name}</span>
           <span className="rcv-row-meta">Sent <b>{fmt(l.sent)}</b> {l.unit}{l.is_short ? ` · short at commissary (asked ${fmt(l.asked)})` : ''}</span>
         </span>
-        <Stepper value={value} label={`Dropped off ${l.name}`} onChange={v => setDraft(d => ({ ...d, [l.id]: v }))} />
-        {less && <input className="input rcv-why" placeholder="Why?" value={why[l.id] || ''}
-                        onChange={e => setWhy(w => ({ ...w, [l.id]: e.target.value }))} />}
-        <button className="rcv-go" disabled={busy.has(l.id)} onClick={() => drop(l)}>✓ Dropped</button>
+        {needsTemp && (
+          <label className={`rcv-temp ${tooWarm ? 'is-warm' : ''} ${t === '' ? 'is-empty' : ''}`}>
+            <span className="rcv-temp-label">Temp</span>
+            <input className="rcv-temp-input" inputMode="decimal" aria-label={`Temperature of ${l.name}, °F`}
+              placeholder="°F" value={t}
+              onChange={e => setTemps(m => ({ ...m, [l.id]: e.target.value.replace(/[^0-9.-]/g, '') }))} />
+            <span className="rcv-temp-max">≤ {fmt(l.temp_max)}°F</span>
+          </label>
+        )}
+        {tooWarm ? (
+          <>
+            <span className="rcv-warm-msg">Above {fmt(l.temp_max)}°F: it can't be dropped.</span>
+            <button className="rcv-back-all" disabled={busy.has(l.id)} onClick={() => drop(l, false, 'too_warm')}>
+              Send all back · Too warm
+            </button>
+          </>
+        ) : (
+          <>
+            <Stepper value={value} label={`Dropped off ${l.name}`} onChange={v => setDraft(d => ({ ...d, [l.id]: v }))} />
+            <button className="rcv-go" disabled={busy.has(l.id) || !!missing || over}
+              title={missing === 'temp' ? 'Take the temperature first' : missing === 'reason' ? "Pick why it isn't dropped off" : undefined}
+              onClick={() => drop(l)}>
+              {n === 0 ? (rsn === 'missing' ? '✓ None on truck' : 'Send all back') : '✓ Dropped'}
+            </button>
+          </>
+        )}
+        {!tooWarm && back > 0 && (
+          <div className="rcv-back">
+            <span className="rcv-back-label"><b>{fmt(back)} {l.unit}</b> not dropped off. Why?</span>
+            <span className="rcv-reasons" role="group" aria-label={`Why ${l.name} isn't dropped off`}>
+              {REASONS.map(([k, label]) => (
+                <button key={k} type="button" className={`rcv-reason ${rsn === k ? 'is-on' : ''}`}
+                  aria-pressed={rsn === k} onClick={() => setReason(m => ({ ...m, [l.id]: k }))}>{label}</button>
+              ))}
+            </span>
+            <input className="input rcv-why" placeholder="Note (optional)" value={why[l.id] || ''}
+                   onChange={e => setWhy(w => ({ ...w, [l.id]: e.target.value }))} />
+          </div>
+        )}
+        {over && <span className="rcv-warm-msg">Only {fmt(l.sent)} were sent.</span>}
       </div>
     )
   }
@@ -251,14 +320,18 @@ export default function ReceiveOrderPage() {
     const changed = isChanged(l)
     const none = gotOf(l) === 0
     const byDriver = changed && l.dropped_by && l.received_by === l.dropped_by
-    const note = !changed ? '' : (byDriver ? `Driver dropped ${fmt(gotOf(l))}` : none ? 'Not received' : `Received ${fmt(gotOf(l))}`)
-      + (changed && l.received_note ? ` · ${l.received_note}` : '')
+    const note = [
+      !changed ? '' : (byDriver ? (backText(l) ? `Driver: ${backText(l)}` : `Driver dropped ${fmt(gotOf(l))}`)
+                                 : none ? 'Not received' : `Received ${fmt(gotOf(l))}`),
+      changed && l.received_note ? l.received_note : '',
+      tempText(l) ? `${tempText(l)} at drop-off` : '',
+    ].filter(Boolean).join(' · ')
     return (
       <div key={l.id} className={`rcv-row is-store ${changed ? (none ? 'is-none' : 'is-short') : ''}`}>
         <span className="rcv-mark">{!changed ? '✓' : none ? '×' : '!'}</span>
         <span className="rcv-row-main">
           <span className="rcv-row-name">{l.name}</span>
-          {note && <span className="rcv-row-why">{note}</span>}
+          {note && <span className={`rcv-row-why ${changed ? '' : 'is-muted'}`}>{note}</span>}
         </span>
         <span className="rcv-row-qty">{!changed ? fmt(l.sent) : none ? `none of ${fmt(l.sent)}` : `${fmt(gotOf(l))} of ${fmt(l.sent)}`} {l.unit}</span>
         {busy.has(l.id) && <span className="rcv-saving">saving…</span>}
@@ -360,7 +433,7 @@ export default function ReceiveOrderPage() {
           <div className="rcv-list">
             {current.map(l => driverMode ? driverRow(l) : storeMode ? storeRow(l, true) : done ? storeRow(l, false) : readRow(l))}
           </div>
-          {driverMode && <p className="rcv-hint">✓ Dropped = all of it is here. Less came off the truck? Set the amount with − / +, then ✓.</p>}
+          {driverMode && <p className="rcv-hint">✓ Dropped = all of it is here. Less? Set what you're leaving with − / +, then pick Missing (not on the truck) or why it's going back, then ✓. Items with a Temp box need a reading first.</p>}
           {notSent > 0 && <p className="rcv-hint">{notSent} line{notSent === 1 ? '' : 's'} not sent (nothing to check).</p>}
         </div>
       </div>

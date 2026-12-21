@@ -109,6 +109,22 @@ function EditTimesPanel({ order, onClose, onSaved }) {
   )
 }
 
+// Drop-off notes on a line (Dec 21): what the driver didn't drop off (missing / sent back) and the temperature taken
+const BACK_REASONS = { damaged: 'Damaged', too_warm: 'Too warm', wrong_item: 'Wrong item', quality: 'Quality / expired' }
+function DropBadges({ item }) {
+  return <>
+    {item.returned_quantity != null && Number(item.returned_quantity) > 0 && (
+      <span className="order-short-badge" title={`${item.return_reason === 'missing' ? 'Not on the truck at drop-off' : 'Sent back on the truck at drop-off'}${item.received_note ? ' · ' + item.received_note : ''}`}>
+        {item.return_reason === 'missing' ? `${Number(item.returned_quantity)} missing`
+          : `sent back ${Number(item.returned_quantity)} · ${BACK_REASONS[item.return_reason] || item.return_reason}`}
+      </span>
+    )}
+    {item.drop_temp_f != null && (
+      <span className="order-edited-badge" title="Temperature at drop-off">{Number(item.drop_temp_f)}°F</span>
+    )}
+  </>
+}
+
 export default function PurchaseOrderDetailPage() {
   const { id }   = useParams()
   const navigate = useNavigate()
@@ -488,6 +504,7 @@ export default function PurchaseOrderDetailPage() {
           <div className="order-cell order-cell-name">
             <span className="order-product-name">{item.product_name}</span>
             {item.is_short && <span className="order-short-badge" title="The commissary sent less than asked">short</span>}
+            <DropBadges item={item} />
             {isSaving && <span style={{ fontSize: '0.65rem', color: 'var(--text-muted)', marginLeft: '0.3rem' }}>saving…</span>}
           </div>
           <div className="order-cell order-cell-qty" style={{ textAlign: 'right' }} title="Sent">{item.order_quantity}</div>
@@ -536,6 +553,7 @@ export default function PurchaseOrderDetailPage() {
               ✓ {item.picked_by}
             </span>
           )}
+          <DropBadges item={item} />
           {isFulfilled && item.received_status === 'returned' && (
             <span className="order-short-badge" title={item.received_note || 'Returned: counted as 0 received'}>returned</span>
           )}

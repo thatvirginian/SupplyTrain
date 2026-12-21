@@ -342,6 +342,7 @@ def purchase_order_pdf(po_id):
                 poi.received_status,
                 poi.received_quantity,
                 poi.received_note,
+                poi.drop_temp_f, poi.returned_quantity, poi.return_reason,
                 poi.edited_by,
                 poi.comm_section_id,
                 u.name  AS order_unit,
@@ -485,6 +486,8 @@ def purchase_order_pdf(po_id):
         ITEM_W = [COL_W * 0.50, COL_W * 0.17, COL_W * 0.15, COL_W * 0.18]
         HEADS  = ['Product', 'Unit', 'Ord', 'Status']
 
+    PDF_REASONS = {'damaged': 'Damaged', 'too_warm': 'Too warm', 'wrong_item': 'Wrong item', 'quality': 'Quality'}
+
     def build_section_table(section):
         rows = []
         rows.append([Paragraph(section['name'], sec_hdr)] + [''] * (len(HEADS) - 1))
@@ -506,9 +509,22 @@ def purchase_order_pdf(po_id):
                 float(item['original_quantity']) != float(item['order_quantity'])):
                 order_text += f" (was {float(item['original_quantity']):g})"
 
-            status_text = ''
-            if item['is_short']:       status_text = 'SHORT'
-            if item['received_status']: status_text = item['received_status'].upper()
+            # Status: SHORT (picked less), then the drop-off (Dec 21): what wasn't
+            # dropped off (N MISSING / N BACK · REASON), the temperature taken, or the
+            # store's received mark
+            parts = []
+            if item['is_short']:
+                parts.append('SHORT')
+            ret = float(item['returned_quantity']) if item['returned_quantity'] is not None else 0
+            if ret > 0:
+                parts.append(f"{ret:g} MISSING" if item['return_reason'] == 'missing'
+                             else f"{ret:g} BACK · {PDF_REASONS.get(item['return_reason'], item['return_reason'] or '').upper()}")
+            elif item['received_status']:
+                parts.append(item['received_status'].upper())
+            if item['drop_temp_f'] is not None:
+                parts.append(f"{float(item['drop_temp_f']):g}°F")
+            status_text = '<br/>'.join(parts)
+            flagged = item['is_short'] or ret > 0
 
             unit_text = ''
             if item['par_qty'] is not None:
@@ -522,7 +538,7 @@ def purchase_order_pdf(po_id):
             if counted:
                 cells += [Paragraph(oh_text, par_style), Paragraph(par_text, par_style)]
             cells += [Paragraph(order_text, par_style),
-                      Paragraph(status_text, short_sty if item['is_short'] else par_style)]
+                      Paragraph(status_text, short_sty if flagged else par_style)]
             rows.append(cells)
 
         row_count = len(rows)
@@ -731,6 +747,7 @@ def get_purchase_order(po_id):
                 poi.received_status,
                 poi.received_quantity,
                 poi.received_note,
+                poi.drop_temp_f, poi.returned_quantity, poi.return_reason,
                 poi.received_by,
                 poi.received_at,
                 poi.edited_by,
@@ -934,6 +951,7 @@ def update_purchase_order(po_id):
                     conn.execute(text("""
                         UPDATE purchase_order_items SET
                             dropped_at = NULL, dropped_by = NULL,
+                            drop_temp_f = NULL, returned_quantity = NULL, return_reason = NULL,
                             received_status = NULL, received_quantity = NULL, received_base_quantity = NULL,
                             received_note = NULL, received_by = NULL, received_at = NULL
                         WHERE purchase_order_id = :id

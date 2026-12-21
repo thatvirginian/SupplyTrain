@@ -53,6 +53,7 @@ export default function ProductDetailPage() {
         notes:                     res.data.notes || '',
         order_rounding_threshold:  res.data.order_rounding_threshold ?? 0.5,
         inventory_unit_id:         res.data.inventory_unit_id || '',
+        temp_check_max_f:          res.data.temp_check_max_f ?? '',
       })
     } catch (e) {
       setError('Product not found.')
@@ -361,6 +362,16 @@ export default function ProductDetailPage() {
                   </p>
                 </div>
                 <div className="form-group">
+                  <label className="form-label">Temp check at delivery (max °F)</label>
+                  <input className="input" type="number" step="1" min="-60" max="100" placeholder="No check"
+                    value={editForm.temp_check_max_f}
+                    onChange={e => setEditForm(f => ({ ...f, temp_check_max_f: e.target.value }))} />
+                  <p style={{ fontSize: '0.7rem', color: 'var(--text-muted)', marginTop: '0.25rem' }}>
+                    Set it and the driver must take this item's temperature at drop-off; above it, the item
+                    goes back on the truck. E.g. 41 for cold, 0 for frozen. Empty = no check.
+                  </p>
+                </div>
+                <div className="form-group">
                   <label className="filter-toggle">
                     <input type="checkbox" checked={editForm.active}
                       onChange={e => setEditForm(f => ({ ...f, active: e.target.checked }))} />
@@ -415,6 +426,12 @@ export default function ProductDetailPage() {
                     <div className="info-row">
                       <span className="info-label">Round Threshold</span>
                       <span className="info-value mono">{product.order_rounding_threshold}</span>
+                    </div>
+                  )}
+                  {product.temp_check_max_f != null && (
+                    <div className="info-row">
+                      <span className="info-label">Delivery temp</span>
+                      <span className="info-value mono">≤ {Number(product.temp_check_max_f)}°F</span>
                     </div>
                   )}
                   {product.notes && (

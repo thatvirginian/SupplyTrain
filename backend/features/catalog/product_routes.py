@@ -178,6 +178,7 @@ def get_product(product_id):
                 p.product_type, p.active, p.retired_date, p.notes,
                 p.created_at, p.updated_at,
                 p.order_rounding_threshold,
+                p.temp_check_max_f,
                 p.inventory_unit_id,
                 iu.name AS inventory_unit,
                 c.id    AS category_id,
@@ -359,6 +360,10 @@ class InventoryUnitError(Exception):
     """The chosen inventory unit has no conversion to the base unit (rolls the save back)."""
 
 
+class TempLimitError(Exception):
+    """temp_check_max_f out of range."""
+
+
 @bp.route('/products/<int:product_id>', methods=['PUT'])
 @admin_required
 def update_product(product_id):
@@ -410,10 +415,22 @@ def update_product(product_id):
                 conn.execute(text("""
                     UPDATE products SET inventory_unit_id = :u WHERE id = :id
                 """), {'u': inv_unit, 'id': product_id})
+            # Temp check at delivery: max °F, empty = none (receiving_plan.md, Dec 21)
+            if 'temp_check_max_f' in data:
+                raw = data.get('temp_check_max_f')
+                t = None if raw in (None, '') else float(raw)
+                if t is not None and not -60 <= t <= 100:
+                    raise TempLimitError()
+                conn.execute(text("""
+                    UPDATE products SET temp_check_max_f = :t WHERE id = :id
+                """), {'t': t, 'id': product_id})
         return jsonify({'status': 'ok'})
     except InventoryUnitError:
         return jsonify({'error': 'The inventory unit needs a conversion to the product\'s '
                                  'base unit. Add the conversion first. Nothing was saved.'}), 400
+    except (TempLimitError, ValueError):
+        return jsonify({'error': 'The delivery temperature limit must be a number of °F between -60 and 100 '
+                                 '(or empty for no check). Nothing was saved.'}), 400
     except Exception as e:
         logger.error(f'update_product: {e}')
         return jsonify({'error': str(e)}), 500
