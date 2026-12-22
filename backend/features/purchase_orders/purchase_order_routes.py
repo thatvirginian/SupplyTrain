@@ -359,6 +359,8 @@ def purchase_order_pdf(po_id):
                 poi.picked_by, poi.dropped_at,
                 poi.edited_by,
                 poi.comm_section_id,
+                poi.product_id,
+                poi.order_unit_id,
                 u.name  AS order_unit,
                 u.abbreviation  AS order_unit_abbr,
                 pu.abbreviation AS par_unit_abbr,
@@ -366,7 +368,11 @@ def purchase_order_pdf(po_id):
                 cs.sort_order AS section_sort,
                 -- Par and on hand as the order was made (see the lookup below)
                 ic.par_qty,
+                ic.par_unit_id,
                 pu.name  AS par_unit,
+                -- On hand in base units, to show it in the par unit (see below)
+                ic.base_quantity AS on_hand_base,
+                ic.base_unit_id  AS on_hand_base_unit_id,
                 -- On hand: convert base_quantity back to order unit if possible
                 CASE
                     WHEN uc.conversion IS NOT NULL AND uc.from_unit_id = ic.base_unit_id
@@ -451,6 +457,30 @@ def purchase_order_pdf(po_id):
             'is_scheduled':        po['order_type'] != 'unscheduled',
         }).mappings().all()
 
+        # Units on the printout (user, Dec 22): O/H and Par are both in the PAR unit (how the
+        # store counts it), so they compare directly; Ord / Pick / Rcvd are in the ORDER unit,
+        # and Ord names that unit when it differs from the par unit (e.g. "1 cs" next to par
+        # 24 ea). Lines with no par keep everything in the order unit, as before. If on hand
+        # can't be converted to the par unit, it prints in the order unit with that unit named.
+        items_raw = [dict(r) for r in items_raw]
+        conv = load_conversion_map(
+            conn,
+            {i['product_id'] for i in items_raw},
+            {i['par_unit_id'] for i in items_raw if i['par_unit_id']},
+            {i['on_hand_base_unit_id'] for i in items_raw if i['on_hand_base_unit_id']})
+        for i in items_raw:
+            # Flags only; the unit text itself is the abbreviation, made where the rows are drawn.
+            i['oh_disp'], i['oh_in_order_unit'], i['ord_named'] = i['on_hand_qty'], False, False
+            if i['par_qty'] is not None and i['par_unit_id']:
+                if i['order_unit_id'] and i['order_unit_id'] != i['par_unit_id']:
+                    i['ord_named'] = True
+                if i['on_hand_base'] is not None:
+                    f = base_factor(conv, i['par_unit_id'], i['on_hand_base_unit_id'], i['product_id'])
+                    if f:
+                        i['oh_disp'] = float(i['on_hand_base']) / f
+                    elif i['ord_named']:
+                        i['oh_in_order_unit'] = True   # still in the order unit: say so
+
         sections_raw = conn.execute(text("""
             SELECT id, name, sort_order FROM comm_order_sections
             WHERE purchase_order_id = :id ORDER BY sort_order
@@ -514,10 +544,12 @@ def purchase_order_pdf(po_id):
                 par_text = f"{float(item['par_qty']):g}"
 
             oh_text = ''
-            if item['on_hand_qty'] is not None:
-                oh_text = f"{float(item['on_hand_qty']):g}"
+            if item['oh_disp'] is not None:
+                oh_text = f"{round(float(item['oh_disp']), 2):g}" + (f" {ord_abbr(item)}" if item['oh_in_order_unit'] else '')
 
             order_text = f"{float(item['order_quantity']):g}" if item['order_quantity'] is not None else ''
+            if order_text and item['ord_named']:
+                order_text += f" {ord_abbr(item)}"
 
 
             if (item['original_quantity'] is not None and
@@ -542,12 +574,9 @@ def purchase_order_pdf(po_id):
             status_text = '<br/>'.join(parts)
             flagged = item['is_short'] or ret > 0
 
-            unit_text = ''
-            if item['par_qty'] is not None:
-                unit_text = f"{item['par_unit'] or ''}"
-            else:
-                # No par (unscheduled orders, lines added by hand): show the order unit
-                unit_text = item['order_unit'] or ''
+            # Same abbreviation as the record after delivery (par unit; order unit when no par:
+            # unscheduled orders, lines added by hand)
+            unit_text = line_unit_abbr(item)
 
             name_style = short_sty if item['is_short'] else item_name
             cells = [Paragraph(item['product_name'], name_style), Paragraph(unit_text, par_style)]
@@ -664,6 +693,15 @@ def purchase_order_pdf(po_id):
         if len(u) <= 4:
             return u
         return UNIT_ABBR.get(u.lower(), u[:4])
+
+    def ord_abbr(i):
+        return i['order_unit_abbr'] or short_unit(i['order_unit'] or '')
+
+    def line_unit_abbr(i):
+        """The Unit column on both printouts: the par unit's abbreviation, or the order unit's when no par."""
+        if i['par_qty'] is not None:
+            return i['par_unit_abbr'] or short_unit(i['par_unit'] or '')
+        return ord_abbr(i)
     # Two columns per page, like the sheet before shipping (user Dec 21: trimmed version). Unit
     # = its abbreviation; the line's note under its status; who picked is in the header's
     # Picked line; the temperature limit is kept in the data (OOT marks over).
@@ -697,17 +735,17 @@ def purchase_order_pdf(po_id):
             mx = i['drop_temp_max_f']
             temp_over = mx is not None and t > float(mx)
             temp_txt = f"{t:g}°F"
-        unit = (i['par_unit_abbr'] if i['par_qty'] is not None else i['order_unit_abbr']) \
-            or short_unit((i['par_unit'] if i['par_qty'] is not None else i['order_unit']) or '')
+        unit = line_unit_abbr(i)
         note = i['received_note'] or ''
         status_html = ' · '.join(status) + (
             f"{'<br/>' if status else ''}<font name='Times-Roman' color='#666666' size='5.5'>{escape(note)}</font>" if note else '')
         cells = {
             'Product':   Paragraph(escape(i['product_name'] or ''), rec_name),
             'Unit':      Paragraph(escape(unit), rec_grey),
-            'O/H':       Paragraph(q(i['on_hand_qty']), rec_grey),
+            'O/H':       Paragraph(('' if i['oh_disp'] is None else f"{round(float(i['oh_disp']), 2):g}")
+                                   + (f" {ord_abbr(i)}" if i['oh_in_order_unit'] else ''), rec_grey),
             'Par':       Paragraph(q(i['par_qty']), rec_grey),
-            'Ord':       Paragraph(q(asked), rec_cell),
+            'Ord':       Paragraph(q(asked) + (f" {ord_abbr(i)}" if i['ord_named'] and asked is not None else ''), rec_cell),
             'Pick':      Paragraph(q(picked), rec_red if i['is_short'] else rec_cell),
             'Rcvd':      Paragraph('' if rc is None else f"{rc:g}",
                                    rec_red if rc is not None and picked is not None and rc < float(picked) else rec_cell),
@@ -764,12 +802,15 @@ def purchase_order_pdf(po_id):
         except ValueError:
             pass
     due_text    = f"{due:%a, %b} {due.day}" if hasattr(due, 'day') else str(due or '')[:10]
-    sub_parts   = [po['location_name'] or '',
-                   f"{'Needed by' if po['order_type'] == 'unscheduled' else 'Delivery'} {due_text}" if due else '',
+    # Short sub-line (user, Dec 22: the header got crowded): the store's abbreviation (VN) and
+    # "Del" for the delivery date.
+    sub_parts   = [po['abbreviation'] or po['location_name'] or '',
+                   f"{'Needed by' if po['order_type'] == 'unscheduled' else 'Del'} {due_text}" if due else '',
                    f"#{po['id']}", f"{po['line_count']} {'item' if po['line_count'] == 1 else 'items'}"]
-    if not po['is_commissary']:
-        sub_parts.append(f"from {po['vendor_name']}")
     sub_parts = [x for x in sub_parts if x]
+    # Third line (user, Dec 22): the vendor on its own line, then the reference after it.
+    third_parts = ([f"from {po['vendor_name']}"] if not po['is_commissary'] and po['vendor_name'] else []) \
+        + ([po['reference']] if po['reference'] else [])
 
     def draw_header(canvas, doc):
         canvas.saveState()
@@ -783,11 +824,11 @@ def purchase_order_pdf(po_id):
         else:
             canvas.setFont('Helvetica-Bold', 9)
             canvas.setFillColor(RED)
-            canvas.drawString(MARGIN, y_top - 0.25*inch, "Anita's New Mexico")
+            canvas.drawString(MARGIN, y_top - 0.20*inch, "Anita's New Mexico")
             x_title = MARGIN + 1.4*inch
 
         # The order name is the title (order_names.py):
-        #   name  /  Store · Delivery <day> · #id · n items [· from <vendor>]  /  reference
+        #   name  /  Store · Del <day> · #id · n items  /  from <vendor> · reference
         meta_x  = PAGE_W - MARGIN - (4.0 if record else 2.2)*inch
         room    = meta_x - x_title - 0.15*inch
         title   = po['order_name'] or ' · '.join(x for x in [po['location_name'], po['vendor_name']] if x)
@@ -798,17 +839,18 @@ def purchase_order_pdf(po_id):
             title = title[:-2].rstrip() + '…'
         canvas.setFillColor(DARK)
         canvas.setFont('Helvetica-Bold', size)
-        y_t, y_s, y_r = 0.26, 0.42, 0.55
+        # Title raised to line up with the top of the right-hand block (user, Dec 22), so the
+        # store / date line and the vendor (+ reference) line fit under it, above the red rule.
+        y_t, y_s, y_r = 0.20, 0.33, 0.445
         canvas.drawString(x_title, y_top - y_t*inch, title)
         canvas.setFont('Helvetica', 7.5)
         canvas.setFillColor(GREY)
         canvas.drawString(x_title, y_top - y_s*inch, ' · '.join(sub_parts))
-        if po['reference']:
-            canvas.setFont('Helvetica-Oblique', 7.5)
-            ref = po['reference']
-            while len(ref) > 4 and canvas.stringWidth(ref, 'Helvetica-Oblique', 7.5) > room:
-                ref = ref[:-2].rstrip() + '…'
-            canvas.drawString(x_title, y_top - y_r*inch, ref)
+        if third_parts:
+            third = ' · '.join(third_parts)
+            while len(third) > 4 and canvas.stringWidth(third, 'Helvetica', 7.5) > room:
+                third = third[:-2].rstrip() + '…'
+            canvas.drawString(x_title, y_top - y_r*inch, third)
 
         if record:
             # The record: Status + every step (when · who) in two columns, using the
