@@ -30,7 +30,7 @@ import logging
 
 from core.auth import (
     gm_or_admin_required, staff_required, _is_admin, _get_user_location,
-    can_edit_submitted_inventory, inventory_edit_required,
+    can_edit_submitted_inventory, inventory_edit_required, admin_required, backdate_refused,
 )
 from core.database import get_engine
 from core.units import load_base_units, load_conversion_map, base_factor
@@ -594,6 +594,9 @@ def create_inventory_submission():
         return jsonify({'error': 'count_date is required'}), 400
     if not template_id:
         return jsonify({'error': 'template_id is required'}), 400
+    refused = backdate_refused(count_date)          # another day = admin only (Dec 22)
+    if refused:
+        return jsonify({'error': refused, 'code': 'backdate_admin_only'}), 403
 
     try:
         with get_engine().begin() as conn:
@@ -861,6 +864,92 @@ def _counted_product_ids(conn, submission_id):
         SELECT product_id FROM inventory_counts WHERE inventory_submission_id = :id
     """), {'id': submission_id}).fetchall()
     return [r.product_id for r in rows]
+
+
+@bp.route('/inventory-submissions/<int:submission_id>/times', methods=['PUT'])
+@admin_required
+def update_inventory_times(submission_id):
+    """
+    Admin: correct an inventory's count date and/or the time it was counted
+    (submitted_at), for backdating and corrective records (user, Dec 22). Body any of
+    { count_date: 'YYYY-MM-DD', submitted_at: ISO datetime } (submitted_at only once
+    submitted). No reason asked; each change is logged (inventory.time_correction,
+    note "Label: old -> new").
+    The day's count follows: the latest submitted inventory wins each product, so
+    both the old and the new day are re-picked (and a count sheet's inventory moves
+    its sheet's count date with it). Usage and the commissary estimates read those.
+    """
+    data = request.get_json(force=True) or {}
+    try:
+        with get_engine().begin() as conn:
+            sub = conn.execute(text("""
+                SELECT id, location_id, count_date, status, submitted_at, sheet_submission_id
+                FROM inventory_submissions WHERE id = :id FOR UPDATE
+            """), {'id': submission_id}).fetchone()
+            if not sub:
+                return jsonify({'error': 'Inventory not found'}), 404
+
+            new_date = (data.get('count_date') or '').strip() or None
+            new_at   = (data.get('submitted_at') or '').strip() or None
+            old_date = str(sub.count_date)[:10]
+            if new_date:
+                try:
+                    from datetime import date as _date
+                    _date.fromisoformat(new_date[:10])
+                except ValueError:
+                    return jsonify({'error': 'The count date must be a date'}), 400
+                new_date = new_date[:10]
+            if new_at and sub.status != 'submitted':
+                return jsonify({'error': 'Only a submitted inventory has a counted time'}), 400
+
+            changes = []
+            if new_date and new_date != old_date:
+                run_id = conn.execute(text(
+                    "SELECT id FROM production_runs WHERE inventory_submission_id = :id LIMIT 1"
+                ), {'id': submission_id}).scalar()
+                if run_id:
+                    return jsonify({'error': 'This inventory comes from a production run; its date follows the run.'}), 400
+                changes.append(('Count date', old_date, new_date))
+            if new_at:
+                same = conn.execute(text("""
+                    SELECT date_trunc('minute', CAST(:at AS timestamptz))
+                         = date_trunc('minute', CAST(:old AS timestamptz))
+                """), {'at': new_at, 'old': sub.submitted_at}).scalar() if sub.submitted_at else False
+                if not same:
+                    changes.append(('Counted at', str(sub.submitted_at)[:16] if sub.submitted_at else '—', new_at[:16]))
+            if not changes:
+                return jsonify({'status': 'ok', 'changed': 0})
+
+            product_ids = _counted_product_ids(conn, submission_id)
+            adopt_day_counts(conn, sub.location_id, old_date)
+            if new_date and new_date != old_date:
+                adopt_day_counts(conn, sub.location_id, new_date)
+                # Its day rows leave the old day; the sheet it came from moves with it
+                conn.execute(text("DELETE FROM inventory_counts WHERE inventory_submission_id = :id"),
+                             {'id': submission_id})
+                conn.execute(text("UPDATE inventory_submissions SET count_date = :d WHERE id = :id"),
+                             {'d': new_date, 'id': submission_id})
+                if sub.sheet_submission_id:
+                    conn.execute(text("UPDATE sheet_submissions SET count_date = :d WHERE id = :sid"),
+                                 {'d': new_date, 'sid': sub.sheet_submission_id})
+            if new_at and any(c[0] == 'Counted at' for c in changes):
+                conn.execute(text("UPDATE inventory_submissions SET submitted_at = CAST(:at AS timestamptz) WHERE id = :id"),
+                             {'at': new_at, 'id': submission_id})
+            if sub.status == 'submitted':
+                refresh_day_counts(conn, sub.location_id, old_date, product_ids)
+                if new_date and new_date != old_date:
+                    refresh_day_counts(conn, sub.location_id, new_date, product_ids)
+
+            signer = device_signer(conn, sub.location_id)
+            for label, old, new in changes:
+                record_signoff(conn, signer, 'inventory.time_correction', 'inventory_submission', submission_id,
+                               sub.location_id, note=f'{label}: {old} -> {new}')
+        return jsonify({'status': 'ok', 'changed': len(changes)})
+    except OperatorRequired:
+        return operator_required_response()
+    except Exception as e:
+        logger.error(f'update_inventory_times: {e}')
+        return jsonify({'error': str(e)}), 500
 
 
 @bp.route('/inventory-submissions/<int:submission_id>', methods=['DELETE'])

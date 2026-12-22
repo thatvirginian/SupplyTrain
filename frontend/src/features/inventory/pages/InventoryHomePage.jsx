@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { formatDate, formatDateShort } from '../../../core/utils/dateUtils.js'
+import { formatDate, formatDateShort, todayLocal } from '../../../core/utils/dateUtils.js'
 import axios from 'axios'
 import { useAuth } from '../../../core/auth/AuthContext.js'
 import '../../../core/styles/shared-ui.css'
@@ -23,9 +23,8 @@ export default function InventoryHomePage() {
 
   // New inventory form
   const [selectedTemplate, setSelectedTemplate] = useState('')
-  const [countDate,        setCountDate]        = useState(
-    new Date().toISOString().split('T')[0]
-  )
+  // Local date (toISOString was UTC: after ~7 pm ET it said tomorrow)
+  const [countDate,        setCountDate]        = useState(todayLocal)
   const [showForm, setShowForm] = useState(false)
 
   // Storage areas (commissaries): the area this inventory counts, default Main
@@ -178,8 +177,11 @@ export default function InventoryHomePage() {
               </div>
               <div className="form-group" style={{ margin: 0 }}>
                 <label className="form-label">Count Date</label>
-                <input className="input" type="date" value={countDate}
-                  onChange={e => setCountDate(e.target.value)} />
+                {/* Another day than today is an admin-only task (Dec 22) */}
+                {isAdmin
+                  ? <input className="input" type="date" value={countDate}
+                      onChange={e => setCountDate(e.target.value)} />
+                  : <div className="input" style={{ background: 'var(--bg-subtle, transparent)' }}>Today</div>}
               </div>
               <button className="btn btn-primary"
                 onClick={handleCreate}

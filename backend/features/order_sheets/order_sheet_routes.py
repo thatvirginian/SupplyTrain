@@ -29,7 +29,7 @@ from datetime import date, timedelta
 
 from core.auth import (
     admin_required, store_required, _get_user_location,
-    can_edit_submitted_inventory,
+    can_edit_submitted_inventory, backdate_refused, store_today,
 )
 from core.database import get_engine
 from core.operators import (
@@ -195,7 +195,10 @@ def create_sheet_submission():
     data        = request.get_json(force=True)
     template_id = data.get('template_id')
     location_id = data.get('location_id')
-    count_date  = data.get('count_date', str(date.today()))
+    count_date  = data.get('count_date') or store_today()
+    refused = backdate_refused(count_date)          # another day = admin only (Dec 22)
+    if refused:
+        return jsonify({'error': refused, 'code': 'backdate_admin_only'}), 403
 
     if not template_id:
         return jsonify({'error': 'template_id is required'}), 400

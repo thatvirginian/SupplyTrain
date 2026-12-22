@@ -24,6 +24,7 @@
 # deleting a submitted run and changing accepted orders stay admin-only. No per-person
 # roles: the login decides, the PIN records who.
 #   any_role_required        any role including readonly
+#   backdate_refused(date)   a count for another day than today = admin only (Dec 22)
 # =============================================================================
 
 from flask import jsonify, g
@@ -217,6 +218,26 @@ def production_template_required(f):
             return jsonify({'error': 'Only admins change production templates'}), 403
         return f(*args, **kwargs)
     return decorated
+
+
+def store_today():
+    """Today's date where the stores are (STORE_TIMEZONE, default America/New_York), as YYYY-MM-DD."""
+    import os
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    return datetime.now(ZoneInfo(os.environ.get('STORE_TIMEZONE', 'America/New_York'))).date().isoformat()
+
+
+def backdate_refused(count_date):
+    """
+    Backdating (or forward-dating) a count is an admin-only task (user, Dec 22): anyone
+    else counts for today. Returns an error message, or None when the date is allowed.
+    """
+    if _is_admin() or not count_date:
+        return None
+    if str(count_date)[:10] != store_today():
+        return 'Counts are for today. Only an admin can enter a count for another day.'
+    return None
 
 
 def get_user_location_or_raise(conn):

@@ -109,12 +109,15 @@ export default function OrderSheetHomePage() {
       <div className="inv-filters">
         <div className="inv-date-picker">
           <label className="form-label">Count Date</label>
-          <input
-            className="input"
-            type="date"
-            value={countDate}
-            onChange={e => setCountDate(e.target.value)}
-          />
+          {/* Another day than today is an admin-only task (Dec 22) */}
+          {isAdmin ? (
+            <input
+              className="input"
+              type="date"
+              value={countDate}
+              onChange={e => setCountDate(e.target.value)}
+            />
+          ) : <div className="input">Today</div>}
         </div>
 
         {isAdmin && (

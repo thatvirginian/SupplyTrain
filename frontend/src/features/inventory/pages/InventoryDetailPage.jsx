@@ -7,10 +7,84 @@ import '../../../core/styles/shared-ui.css'
 import '../../../core/styles/order-and-print.css'
 import './InventoryDetailPage.css'
 
+// timestamptz -> value for <input type="datetime-local"> in the browser's time zone
+const toLocalInput = (ts) => {
+  if (!ts) return ''
+  const d = new Date(ts)
+  const p = (n) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`
+}
+
+// Admin: correct an inventory's count date and the time it was counted (backdating,
+// corrective records; Dec 22). The server re-picks the day's count on both days and
+// logs each change. A production run's inventory moves with its run, not here.
+function EditDateTimePopup({ inventory, onClose, onSaved }) {
+  const start = { count_date: String(inventory.count_date || '').slice(0, 10),
+                  submitted_at: toLocalInput(inventory.submitted_at) }
+  const [vals, setVals] = useState(start)
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState(null)
+  const changed = Object.keys(start).filter(k => vals[k] !== start[k])
+  const save = async () => {
+    setSaving(true); setError(null)
+    try {
+      const body = {}
+      if (vals.count_date !== start.count_date) body.count_date = vals.count_date
+      if (vals.submitted_at && vals.submitted_at !== start.submitted_at) body.submitted_at = new Date(vals.submitted_at).toISOString()
+      await axios.put(`/api/inventory-submissions/${inventory.id}/times`, body)
+      onSaved()
+    } catch (e) {
+      setError(e.response?.data?.error || 'Not saved.')
+      setSaving(false)
+    }
+  }
+  return (
+    <div className="modal-overlay" onClick={() => !saving && onClose()}>
+      <div className="modal" style={{ maxWidth: 460 }} role="dialog" aria-modal="true" aria-labelledby="inv-times-title"
+        onClick={e => e.stopPropagation()}>
+        <div className="modal-header">
+          <div>
+            <h2 className="modal-title" id="inv-times-title">Edit date &amp; time</h2>
+            <p className="page-subtitle" style={{ margin: 0 }}>
+              {inventory.location_name} · inventory #{inventory.id}. Changes are logged; the day's count follows.
+            </p>
+          </div>
+          <button className="btn btn-ghost" aria-label="Close" onClick={onClose} disabled={saving}>✕</button>
+        </div>
+        <div className="modal-body" style={{ display: 'grid', gap: '0.75rem' }}>
+          <label className="form-group" style={{ margin: 0 }}>
+            <span className="form-label">Count date</span>
+            <input className="input" type="date" value={vals.count_date}
+              onChange={e => setVals(v => ({ ...v, count_date: e.target.value }))} />
+          </label>
+          {inventory.status === 'submitted' && (
+            <label className="form-group" style={{ margin: 0 }}>
+              <span className="form-label">Counted at</span>
+              <input className="input" type="datetime-local" value={vals.submitted_at}
+                onChange={e => setVals(v => ({ ...v, submitted_at: e.target.value }))} />
+              <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
+                With several counts on one day, the latest counted wins.
+              </span>
+            </label>
+          )}
+          {error && <div className="alert alert-error">{error}</div>}
+        </div>
+        <div className="modal-footer">
+          <button className="btn btn-ghost" onClick={onClose} disabled={saving}>Cancel</button>
+          <button className="btn btn-primary" onClick={save} disabled={saving || !changed.length || !vals.count_date}>
+            {saving ? 'Saving…' : changed.length ? `Save ${changed.length} change${changed.length === 1 ? '' : 's'}` : 'Save'}
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
 export default function InventoryDetailPage() {
   const { id }   = useParams()
   const navigate = useNavigate()
   const { isAdmin, isGM } = useAuth()
+  const [editTimes, setEditTimes] = useState(false)
   // Corrections and deletes are admin / store GM only (matches gm_or_admin_required)
   const isManager = isAdmin || isGM
 
@@ -216,6 +290,9 @@ export default function InventoryDetailPage() {
               Edit Counts
             </button>
           )}
+          {isAdmin && !inventory.production_run_id && (
+            <button className="btn btn-secondary" onClick={() => setEditTimes(true)}>Edit date &amp; time</button>
+          )}
           <button className="btn btn-secondary" onClick={handleExportCSV}>CSV</button>
           <button className="btn btn-secondary print-btn" onClick={() => window.print()}>Print</button>
           {isManager && (
@@ -224,6 +301,11 @@ export default function InventoryDetailPage() {
           )}
         </div>
       </div>
+
+      {editTimes && (
+        <EditDateTimePopup inventory={inventory} onClose={() => setEditTimes(false)}
+          onSaved={() => { setEditTimes(false); fetchInventory() }} />
+      )}
 
       {/* Summary */}
       <div style={{ display: 'flex', gap: '1rem', marginBottom: '1rem', flexWrap: 'wrap' }}>
