@@ -11,6 +11,7 @@
 # device can't start, save or submit the store's sheets (403 store_staff_required).
 #
 # Endpoints in this file:
+#   GET     /api/count-day                                            get_count_day (business day; after midnight = night before)
 #   GET     /api/sheet-submissions                                    list_sheet_submissions
 #   POST    /api/sheet-submissions                                    create_sheet_submission
 #   GET     /api/sheet-submissions/<int:submission_id>                get_sheet_submission
@@ -29,7 +30,8 @@ from datetime import date, timedelta
 
 from core.auth import (
     admin_required, store_required, _get_user_location,
-    can_edit_submitted_inventory, backdate_refused, store_today,
+    can_edit_submitted_inventory, backdate_refused, store_today, staff_required,
+    count_date_open_until, _is_admin,
 )
 from core.database import get_engine
 from core.operators import (
@@ -185,6 +187,19 @@ def list_sheet_submissions():
     })
 
 
+@bp.route('/count-day', methods=['GET'])
+@staff_required
+def get_count_day():
+    """The current count day (business day): counts after midnight, before the cutoff
+    hour, belong to the night before. Screens start from it; only admins may pick another
+    day, or the store's staff on Count Sheets while its setting is on (pick_until)."""
+    pick_until = None
+    if not _is_admin():
+        with get_engine().connect() as conn:
+            pick_until = count_date_open_until(conn, _get_user_location(conn))
+    return jsonify({'count_date': store_today(), 'pick_until': pick_until})
+
+
 @bp.route('/sheet-submissions', methods=['POST'])
 @store_required
 def create_sheet_submission():
@@ -196,9 +211,6 @@ def create_sheet_submission():
     template_id = data.get('template_id')
     location_id = data.get('location_id')
     count_date  = data.get('count_date') or store_today()
-    refused = backdate_refused(count_date)          # another day = admin only (Dec 22)
-    if refused:
-        return jsonify({'error': refused, 'code': 'backdate_admin_only'}), 403
 
     if not template_id:
         return jsonify({'error': 'template_id is required'}), 400
@@ -212,6 +224,16 @@ def create_sheet_submission():
 
     if not location_id:
         return jsonify({'error': 'Could not determine location'}), 400
+
+    # Another day than the count day = admin only (Dec 22), unless the store's
+    # "pick the count date" setting is on (holidays; admins fix the days after)
+    refused = backdate_refused(count_date)
+    if refused:
+        with get_engine().connect() as conn:
+            if count_date_open_until(conn, location_id):
+                refused = None
+    if refused:
+        return jsonify({'error': refused, 'code': 'backdate_admin_only'}), 403
 
     try:
         with get_engine().begin() as conn:

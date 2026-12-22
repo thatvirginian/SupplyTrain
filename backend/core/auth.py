@@ -221,11 +221,38 @@ def production_template_required(f):
 
 
 def store_today():
-    """Today's date where the stores are (STORE_TIMEZONE, default America/New_York), as YYYY-MM-DD."""
+    """
+    The count day (business day) where the stores are, as YYYY-MM-DD.
+    Counts are taken at night after close and usage is figured by count day, so a
+    count taken after midnight belongs to the night before (user, Dec 22): before
+    COUNT_DAY_CUTOFF_HOUR (default 4 = 4 am) it is still the previous day.
+    Time zone STORE_TIMEZONE, default America/New_York.
+    """
     import os
-    from datetime import datetime
+    from datetime import datetime, timedelta
     from zoneinfo import ZoneInfo
-    return datetime.now(ZoneInfo(os.environ.get('STORE_TIMEZONE', 'America/New_York'))).date().isoformat()
+    now = datetime.now(ZoneInfo(os.environ.get('STORE_TIMEZONE', 'America/New_York')))
+    try:
+        cutoff = int(os.environ.get('COUNT_DAY_CUTOFF_HOUR', '4'))
+    except ValueError:
+        cutoff = 4
+    if now.hour < cutoff:
+        now -= timedelta(days=1)
+    return now.date().isoformat()
+
+
+def count_date_open_until(conn, location_id):
+    """Through this date (store setting, Dec 22) the store's staff may pick the count
+    date on Count Sheets (holidays). None = off; a past date = off."""
+    if not location_id:
+        return None
+    from sqlalchemy import text as _t
+    until = conn.execute(_t("""
+        SELECT count_date_open_until FROM location_receiving_settings WHERE location_id = :id
+    """), {'id': str(location_id)}).scalar()
+    if until and str(until)[:10] >= store_today():
+        return str(until)[:10]
+    return None
 
 
 def backdate_refused(count_date):
@@ -236,7 +263,7 @@ def backdate_refused(count_date):
     if _is_admin() or not count_date:
         return None
     if str(count_date)[:10] != store_today():
-        return 'Counts are for today. Only an admin can enter a count for another day.'
+        return 'Counts are for the current count day. Only an admin can enter a count for another day.'
     return None
 
 

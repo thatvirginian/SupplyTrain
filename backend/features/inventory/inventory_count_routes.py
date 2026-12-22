@@ -21,6 +21,7 @@
 #   POST    /api/inventory-submissions                                                create_inventory_submission
 #   PUT     /api/inventory-submissions/<int:submission_id>/save                       save_inventory_entries
 #   POST    /api/inventory-submissions/<int:submission_id>/submit                     submit_inventory
+#   PUT     /api/inventory-submissions/<int:submission_id>/times                      update_inventory_times (admin: date / counted time)
 #   DELETE  /api/inventory-submissions/<int:submission_id>                            delete_inventory_submission
 # =============================================================================
 
@@ -30,7 +31,7 @@ import logging
 
 from core.auth import (
     gm_or_admin_required, staff_required, _is_admin, _get_user_location,
-    can_edit_submitted_inventory, inventory_edit_required, admin_required, backdate_refused,
+    can_edit_submitted_inventory, inventory_edit_required, admin_required, backdate_refused, store_today,
 )
 from core.database import get_engine
 from core.units import load_base_units, load_conversion_map, base_factor
@@ -588,10 +589,7 @@ def create_inventory_submission():
     """
     data        = request.get_json(force=True) or {}
     template_id = data.get('template_id')
-    count_date  = data.get('count_date')
-
-    if not count_date:
-        return jsonify({'error': 'count_date is required'}), 400
+    count_date  = data.get('count_date') or store_today()   # the count day (after midnight = the night before)
     if not template_id:
         return jsonify({'error': 'template_id is required'}), 400
     refused = backdate_refused(count_date)          # another day = admin only (Dec 22)

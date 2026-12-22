@@ -23,8 +23,13 @@ export default function InventoryHomePage() {
 
   // New inventory form
   const [selectedTemplate, setSelectedTemplate] = useState('')
-  // Local date (toISOString was UTC: after ~7 pm ET it said tomorrow)
+  // The count day comes from the server (Dec 22): after midnight, before the cutoff
+  // hour, it is still the night before, which is how usage is figured. Local date
+  // until it answers (toISOString was UTC: after ~7 pm ET it said tomorrow).
   const [countDate,        setCountDate]        = useState(todayLocal)
+  const loadCountDay = useCallback(() => axios.get('/api/count-day')
+    .then(r => r.data?.count_date && setCountDate(r.data.count_date)).catch(() => {}), [])
+  useEffect(() => { loadCountDay() }, [loadCountDay])
   const [showForm, setShowForm] = useState(false)
 
   // Storage areas (commissaries): the area this inventory counts, default Main
@@ -95,7 +100,13 @@ export default function InventoryHomePage() {
       navigate(`/inventory/entry/${res.data.id}`)
     } catch (e) {
       console.error('Failed to create inventory', e)
-      setCreateError(e.response?.data?.error || 'Could not start the inventory.')
+      if (e.response?.data?.code === 'backdate_admin_only') {
+        // The count day moved on while the page was open (passed the cutoff): pick it up
+        loadCountDay()
+        setCreateError('The count day has changed. Check the date and start again.')
+      } else {
+        setCreateError(e.response?.data?.error || 'Could not start the inventory.')
+      }
     } finally {
       setCreating(false)
     }
@@ -181,7 +192,7 @@ export default function InventoryHomePage() {
                 {isAdmin
                   ? <input className="input" type="date" value={countDate}
                       onChange={e => setCountDate(e.target.value)} />
-                  : <div className="input" style={{ background: 'var(--bg-subtle, transparent)' }}>Today</div>}
+                  : <div className="input" style={{ background: 'var(--bg-subtle, transparent)' }}>{formatDate(countDate)}</div>}
               </div>
               <button className="btn btn-primary"
                 onClick={handleCreate}

@@ -19,6 +19,17 @@ export default function OrderSheetHomePage() {
 
   const today = todayLocal()
   const [countDate,   setCountDate]   = useState(today)
+  // The count day comes from the server (Dec 22): after midnight, before the cutoff
+  // hour, it is still the night before (usage is figured by count day).
+  // pickUntil: the store's "pick the count date" setting is on through this date (holidays)
+  const [pickUntil, setPickUntil] = useState(null)
+  const loadCountDay = useCallback(() => axios.get('/api/count-day')
+    .then(r => {
+      if (r.data?.count_date) setCountDate(r.data.count_date)
+      setPickUntil(r.data?.pick_until || null)
+    }).catch(() => {}), [])
+  const canPickDate = isAdmin || !!pickUntil
+  useEffect(() => { loadCountDay() }, [loadCountDay])
   const [locationId,  setLocationId]  = useState('')
 
   const fetchData = useCallback(async () => {
@@ -77,6 +88,13 @@ export default function OrderSheetHomePage() {
       navigate(`/count-sheet/${res.data.id}`)
     } catch (e) {
       console.error('Failed to open sheet', e)
+      if (e.response?.data?.code === 'backdate_admin_only') {
+        // The count day moved on while the page was open (passed the cutoff): pick it up
+        loadCountDay()
+        alert('The count day has changed. The list has been updated.')
+      } else if (e.response?.status !== 428 && !e.signInShown) {
+        alert(e.response?.data?.error || 'Could not open the count sheet.')
+      }
     } finally {
       setOpening(null)
     }
@@ -110,14 +128,19 @@ export default function OrderSheetHomePage() {
         <div className="inv-date-picker">
           <label className="form-label">Count Date</label>
           {/* Another day than today is an admin-only task (Dec 22) */}
-          {isAdmin ? (
+          {canPickDate ? (
             <input
               className="input"
               type="date"
               value={countDate}
               onChange={e => setCountDate(e.target.value)}
             />
-          ) : <div className="input">Today</div>}
+          ) : <div className="input">{formatDate(countDate)}</div>}
+          {!isAdmin && pickUntil && (
+            <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginTop: '0.25rem' }}>
+              Holiday dates: you can change the count date through {formatDate(pickUntil)}.
+            </div>
+          )}
         </div>
 
         {isAdmin && (
