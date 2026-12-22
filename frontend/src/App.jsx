@@ -191,7 +191,7 @@ function App() {
             {isAdmin && (
               <Route path="storage-areas"             element={<StorageAreasPage />} />
             )}
-            {(isAdmin || isCommGM) && <>
+            {isAdmin && <>   {/* templates are admin-only (Dec 21) */}
               <Route path="production-templates"      element={<ProductionTemplateListPage />} />
               <Route path="production-templates/:id"  element={<ProductionTemplateDetailPage />} />
             </>}

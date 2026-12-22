@@ -36,7 +36,7 @@ import logging
 
 from core.auth import (
     ADMIN, GM, STORE, COMMISSARY, COMM_GM, _has_role, admin_required, manage_required,
-    staff_required, store_required, comm_manage_required, comm_item_edit_required,
+    staff_required, store_required, comm_required, comm_item_edit_required,
     _get_user_location,
 )
 from core.database import get_engine
@@ -1667,11 +1667,12 @@ def receive_order_item(item_id):
 
 
 @bp.route('/purchase-orders/<int:po_id>/accept', methods=['POST'])
-@comm_manage_required
+@comm_required
 def accept_order(po_id):
     """
-    Accept order — commissary GM or admin locks it for picking (the store can no
-    longer change it). Signed (signing_plan.md Part B, Dec 18): on a shared login
+    Accept order — any commissary worker (signed in by PIN on the shared login) or an
+    admin locks it for picking (the store can no longer change it). Dec 21: was
+    commissary GM only; a commissary login that isn't GM may accept commissary orders. Signed (signing_plan.md Part B, Dec 18): on a shared login
     the person signed in by PIN (nobody -> 428, the sign-in box opens); a personal
     login signs as itself. accepted_at / accepted_by are recorded (they were not before).
     """
@@ -1684,6 +1685,8 @@ def accept_order(po_id):
                 return jsonify({'error': 'Order not found'}), 404
             if po.status != 'open':
                 return jsonify({'error': f'Cannot accept order in {po.status} status'}), 400
+            if not po.is_commissary and not _has_role(ADMIN, COMM_GM):
+                return jsonify({'error': 'Only commissary orders are accepted here'}), 403
             signer = signer_for(conn, _get_user_location(conn) or po.location_id)
             conn.execute(text("""
                 UPDATE purchase_orders SET

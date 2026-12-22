@@ -425,7 +425,8 @@ export default function PurchaseOrderDetailPage() {
   const isEditable  = isAdmin
     || (isOpen && isStoreSide)
     || (isAccepted && (isComm || isCommGM) && !order.is_commissary)
-  const canAccept   = isOpen && (isCommGM || isAdmin)
+  // Any commissary worker accepts commissary orders (Dec 21; signed by PIN); GM / admin any order
+  const canAccept   = isOpen && (isAdmin || isCommGM || (isCommUser && order.is_commissary))
   const canPick     = isPickPhase && isCommUser
   const canShip     = order.is_commissary
     ? (isCommUser && (order.status === 'picked' || (isAdmin && isPickPhase)))

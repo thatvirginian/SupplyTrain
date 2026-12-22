@@ -125,7 +125,7 @@ function NavGroup({ id, label, icon, collapsed, children, paths }) {
 }
 
 export default function Layout() {
-  const { user, isAdmin, isCommGM, isStoreUser, isCommUser, isManager } = useAuth()
+  const { user, isAdmin, isStoreUser, isCommUser, isManager } = useAuth()
 
   // Commissary users (commissary, commissary GM; not admin) get the commissary
   // layout: their orders and inventories in the Commissary section instead of the
@@ -208,10 +208,7 @@ export default function Layout() {
             {isAdmin && (
               <NavItem to="/orders/incoming"     label="Incoming Orders" icon="◷" collapsed={collapsed} />
             )}
-            {/* Admins reach templates and Storage Areas under Admin → Templates / Setup */}
-            {isCommGM && !isAdmin && (
-              <NavItem to="/production-templates" label="Prod Templates" icon="⊠" collapsed={collapsed} />
-            )}
+            {/* Templates are admin-only (Dec 21): under Admin → Templates */}
             {isCommissaryLayout && <>
               <NavItem to="/orders/incoming"   label="Incoming Orders"   icon="◷" collapsed={collapsed} />
               <NavItem to="/transfers"         label="Transfers"         icon="⇆" collapsed={collapsed} />

@@ -67,7 +67,7 @@ from flask import Blueprint, jsonify, request, g
 from sqlalchemy import text
 import logging
 
-from core.auth import comm_required, can_edit_submitted_production, _is_admin, _get_user_location
+from core.auth import comm_required, can_edit_submitted_production, can_delete_submitted_production, _is_admin, _get_user_location
 from core.database import get_engine
 from core.units import load_base_units, load_conversion_map, base_factor
 from features.inventory.inventory_count_service import (
@@ -478,7 +478,7 @@ def get_production_run(run_id):
         run['lines']      = lines
         run['end_counted'] = len({e['product_id'] for e in end_lines})
         run['can_edit']   = _can_edit(run)
-        run['can_delete'] = run['status'] == 'draft' or can_edit_submitted_production()
+        run['can_delete'] = run['status'] == 'draft' or can_delete_submitted_production()
         return jsonify(run)
     except CommissaryAccessError as e:
         return _access_response(e)
@@ -943,7 +943,7 @@ def delete_production_run(run_id):
     try:
         with get_engine().begin() as conn:
             run = _load_run(conn, run_id)
-            if run['status'] == 'submitted' and not can_edit_submitted_production():
+            if run['status'] == 'submitted' and not can_delete_submitted_production():
                 return jsonify({'error': 'Only an admin or commissary GM can delete a submitted '
                                          'production run'}), 403
             _delete_run_inventory(conn, run)

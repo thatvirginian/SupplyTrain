@@ -8,8 +8,10 @@
 --       Set = the driver must take this item's temperature at drop-off, and it
 --       can't be dropped above this many °F (it goes back on the truck, "Too
 --       warm"). Empty = no temperature check. Frozen items e.g. 0, cold 41.
---   purchase_order_items.drop_temp_f
---       The temperature the driver read at drop-off (°F).
+--   purchase_order_items.drop_temp_f / drop_temp_max_f
+--       The temperature the driver read at drop-off (°F), and the product's limit
+--       AT THAT TIME (kept with the reading for the temp log, even if the product's
+--       limit changes later).
 --   purchase_order_items.returned_quantity / return_reason
 --       What the driver did NOT drop off (in the line's unit) and why:
 --         missing     not on the truck (short / picker error)
@@ -23,6 +25,7 @@ ALTER TABLE public.products
 
 ALTER TABLE public.purchase_order_items
     ADD COLUMN IF NOT EXISTS drop_temp_f       numeric(5,1),
+    ADD COLUMN IF NOT EXISTS drop_temp_max_f   numeric(5,1),
     ADD COLUMN IF NOT EXISTS returned_quantity numeric,
     ADD COLUMN IF NOT EXISTS return_reason     text;
 
@@ -38,4 +41,4 @@ SELECT
       WHERE table_name = 'products' AND column_name = 'temp_check_max_f')                      AS products_col,
     (SELECT COUNT(*) FROM information_schema.columns
       WHERE table_name = 'purchase_order_items'
-        AND column_name IN ('drop_temp_f', 'returned_quantity', 'return_reason'))              AS item_cols_3;
+        AND column_name IN ('drop_temp_f', 'drop_temp_max_f', 'returned_quantity', 'return_reason')) AS item_cols_4;

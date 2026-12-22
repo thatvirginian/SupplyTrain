@@ -16,7 +16,13 @@
 #   comm_required            admin, commissary_gm, commissary
 #   comm_manage_required     admin, commissary_gm
 #   comm_item_edit_required  admin, gm, commissary_gm, commissary, store (route code narrows further)
-#   production_template_required  PRODUCTION_TEMPLATE_ROLES (admin, commissary_gm)
+#   production_template_required  PRODUCTION_TEMPLATE_ROLES (admin only, Dec 21)
+#
+# Commissary permissions (user, Dec 21): templates (commissary pick templates, production
+# templates) are set by admins only; ANY commissary worker signed in by PIN may accept
+# orders and correct a submitted production run; releasing / reopening pick sections,
+# deleting a submitted run and changing accepted orders stay admin-only. No per-person
+# roles: the login decides, the PIN records who.
 #   any_role_required        any role including readonly
 # =============================================================================
 
@@ -48,8 +54,9 @@ INVENTORY_EDIT_ROLES = [ADMIN]
 # Commissary production: who may build production templates, and who may change
 # a SUBMITTED production run (corrections) or delete one. Recording production
 # itself is comm_required (admin, commissary_gm, commissary).
-PRODUCTION_TEMPLATE_ROLES = [ADMIN, COMM_GM]
-PRODUCTION_EDIT_ROLES     = [ADMIN, COMM_GM]
+PRODUCTION_TEMPLATE_ROLES = [ADMIN]
+PRODUCTION_EDIT_ROLES     = [ADMIN, COMM_GM, COMMISSARY]   # correct a submitted run
+PRODUCTION_DELETE_ROLES   = [ADMIN]                        # delete a submitted run
 
 
 def _has_role(*roles):
@@ -197,12 +204,17 @@ def can_edit_submitted_production():
     return _has_role(*PRODUCTION_EDIT_ROLES)
 
 
+def can_delete_submitted_production():
+    """True when the current user may delete a SUBMITTED production run (admins)."""
+    return _has_role(*PRODUCTION_DELETE_ROLES)
+
+
 def production_template_required(f):
     """PRODUCTION_TEMPLATE_ROLES only (build / change production templates)."""
     @wraps(f)
     def decorated(*args, **kwargs):
         if not _has_role(*PRODUCTION_TEMPLATE_ROLES):
-            return jsonify({'error': 'Admin or commissary GM access required'}), 403
+            return jsonify({'error': 'Only admins change production templates'}), 403
         return f(*args, **kwargs)
     return decorated
 

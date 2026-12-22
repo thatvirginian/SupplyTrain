@@ -1,7 +1,7 @@
 # =============================================================================
 # backend/features/commissary/commissary_template_routes.py
 # =============================================================================
-# Comm Templates (admin / commissary GM): templates for commissary orders, by location and vendor.
+# Comm Templates (admin only, Dec 21): templates for commissary orders, by location and vendor.
 #
 # Endpoints in this file:
 #   GET     /api/comm-order-templates                                  list_comm_order_templates
@@ -22,7 +22,7 @@ from sqlalchemy import text
 import logging
 
 from core.auth import (
-    admin_required, comm_manage_required,
+    admin_required,
 )
 from core.database import get_engine
 
@@ -36,7 +36,7 @@ bp = Blueprint('commissary_template_routes', __name__, url_prefix='/api')
 # =============================================================================
 
 @bp.route('/comm-order-templates', methods=['GET'])
-@comm_manage_required
+@admin_required
 def list_comm_order_templates():
     """List commissary order templates, optionally filtered by location(s)."""
     location_ids = request.args.getlist('location_id')
@@ -69,7 +69,7 @@ def list_comm_order_templates():
 
 
 @bp.route('/comm-order-templates', methods=['POST'])
-@comm_manage_required
+@admin_required
 def create_comm_order_template():
     data        = request.get_json(force=True)
     location_id = data.get('location_id')
@@ -109,7 +109,7 @@ def create_comm_order_template():
 
 
 @bp.route('/comm-order-templates/<int:template_id>', methods=['GET'])
-@comm_manage_required
+@admin_required
 def get_comm_order_template(template_id):
     """Full commissary template detail with sections and items."""
     with get_engine().connect() as conn:
@@ -156,7 +156,7 @@ def get_comm_order_template(template_id):
 
 
 @bp.route('/comm-order-templates/<int:template_id>', methods=['PUT'])
-@comm_manage_required
+@admin_required
 def update_comm_order_template(template_id):
     data = request.get_json(force=True)
     try:
@@ -181,7 +181,7 @@ def update_comm_order_template(template_id):
 
 
 @bp.route('/comm-order-templates/<int:template_id>/toggle-active', methods=['POST'])
-@comm_manage_required
+@admin_required
 def toggle_comm_order_template(template_id):
     try:
         with get_engine().begin() as conn:
@@ -202,7 +202,7 @@ def toggle_comm_order_template(template_id):
 # ── Sections ──────────────────────────────────────────────────────────────────
 
 @bp.route('/comm-order-templates/<int:template_id>/sort', methods=['POST'])
-@comm_manage_required
+@admin_required
 def sort_comm_order_template(template_id):
     """
     Save section and item sort orders in one call.
@@ -239,7 +239,7 @@ def sort_comm_order_template(template_id):
 
 
 @bp.route('/comm-order-sections', methods=['POST'])
-@comm_manage_required
+@admin_required
 def create_comm_order_section():
     data        = request.get_json(force=True)
     template_id = data.get('template_id')
@@ -267,7 +267,7 @@ def create_comm_order_section():
 
 
 @bp.route('/comm-order-sections/<int:section_id>', methods=['PUT'])
-@comm_manage_required
+@admin_required
 def update_comm_order_section(section_id):
     data = request.get_json(force=True)
     try:
