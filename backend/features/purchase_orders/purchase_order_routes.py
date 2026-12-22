@@ -809,7 +809,7 @@ def purchase_order_pdf(po_id):
                    f"#{po['id']}", f"{po['line_count']} {'item' if po['line_count'] == 1 else 'items'}"]
     sub_parts = [x for x in sub_parts if x]
     # Third line (user, Dec 22): the vendor on its own line, then the reference after it.
-    third_parts = ([f"from {po['vendor_name']}"] if not po['is_commissary'] and po['vendor_name'] else []) \
+    third_parts = ([f"{po['vendor_name']}"] if not po['is_commissary'] and po['vendor_name'] else []) \
         + ([po['reference']] if po['reference'] else [])
 
     def draw_header(canvas, doc):
