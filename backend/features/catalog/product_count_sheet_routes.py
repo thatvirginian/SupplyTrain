@@ -248,20 +248,22 @@ def get_product_count_sheets(product_id):
                 'vendor_name': v['vendor_name'], 'vendor_code': v['vendor_code'],
                 'own_setting': v['own_setting']}
 
-    # Same store, same day, two lines (two templates, or two sections of one): counted
-    # and ordered twice that day. Looked for over the next LOOKAHEAD_DAYS days.
+    # Same store, same day, two different count sheets: each sheet makes its own order, so
+    # the product is ordered twice that day. Two sections of ONE sheet are not a problem:
+    # the submit adds the sections up and makes one order line per product.
+    # Looked for over the next LOOKAHEAD_DAYS days.
     today, warnings = _today(), []
     for lid, o in out_locs.items():
         ls = o['lines']
         for i in range(len(ls)):
             for j in range(i + 1, len(ls)):
                 a, b = ls[i], ls[j]
+                if a['template_id'] == b['template_id']:
+                    continue
                 both = sorted(_count_dates(a['schedule'], today) & _count_dates(b['schedule'], today))
                 if both:
                     first = both[0]
-                    where = (f"{a['template_name']} and {b['template_name']}"
-                             if a['template_id'] != b['template_id']
-                             else f"{a['template_name']} ({a['section_name']} and {b['section_name']})")
+                    where = f"{a['template_name']} and {b['template_name']}"
                     warnings.append({
                         'location_id': lid, 'location_name': o['location_name'],
                         'item_ids': [a['item_id'], b['item_id']],
